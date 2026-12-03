@@ -1,13 +1,13 @@
 // Command evalkit is the single entrypoint of the eval lab image.
 //
-//	evalkit <component> [-listen :8080]
-//	evalkit healthcheck [-url http://127.0.0.1:8080/healthz]
+//	evalkit ahu-sim      [-listen :8080] [-modbus :502] [-map f] [-timeline f] [-advertise faultbox:1502]
+//	evalkit faultbox     [-listen :8080] -route :1502=ahu-sim:502 [-route ...]
+//	evalkit elevator-sim | webhook-tap | faultctl   (placeholders until M-09/M-19)
+//	evalkit probe        -sim http://ahu-sim:8080 -modbus faultbox:1502 [-json]
+//	evalkit healthcheck  [-url http://127.0.0.1:8080/healthz]
 //
 // The healthcheck subcommand exists because the runtime image is distroless
 // (no shell, no curl): compose uses ["CMD", "/evalkit", "healthcheck"].
-//
-// Components: ahu-sim, elevator-sim, faultbox, webhook-tap, faultctl.
-// At v0.0.1 each one is a placeholder that serves GET /healthz only.
 package main
 
 import (
@@ -20,8 +20,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
+
+	"github.com/mikeyb20/bms-bridge-evals/lab/internal/devmap"
+	"github.com/mikeyb20/bms-bridge-evals/lab/internal/faultbox"
+	"github.com/mikeyb20/bms-bridge-evals/lab/internal/probe"
+	"github.com/mikeyb20/bms-bridge-evals/lab/internal/sim"
+	"github.com/mikeyb20/bms-bridge-evals/lab/internal/timeline"
+	"github.com/mikeyb20/bms-bridge-evals/lab/sims/ahu"
 )
 
 // Version is set at build time with -ldflags "-X main.Version=...".
@@ -29,79 +38,191 @@ var Version = "dev"
 
 var components = []string{"ahu-sim", "elevator-sim", "faultbox", "webhook-tap", "faultctl"}
 
+var placeholders = map[string]bool{"elevator-sim": true, "webhook-tap": true, "faultctl": true}
+
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "evalkit:", err)
-		os.Exit(2)
+		os.Exit(1)
 	}
 }
 
-func run(args []string) error {
-	if len(args) > 0 && args[0] == "healthcheck" {
-		return healthcheck(args[1:])
-	}
-	if len(args) == 0 || !known(args[0]) {
-		return fmt.Errorf("usage: evalkit <%s> [-listen :8080]", join(components))
-	}
-	name := args[0]
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	listen := fs.String("listen", ":8080", "HTTP listen address for /healthz")
-	if err := fs.Parse(args[1:]); err != nil {
-		return err
-	}
+func usage() error {
+	return fmt.Errorf("usage: evalkit <%s|probe|healthcheck> [flags]", strings.Join(components, "|"))
+}
 
-	srv := &http.Server{
-		Addr:              *listen,
-		Handler:           newMux(name),
-		ReadHeaderTimeout: 5 * time.Second,
+func run(args []string) error {
+	if len(args) == 0 {
+		return usage()
 	}
+	switch name, rest := args[0], args[1:]; name {
+	case "healthcheck":
+		return healthcheck(rest)
+	case "probe":
+		return runProbe(rest)
+	case "ahu-sim":
+		return runSim(name, ahu.Map, ahu.Timeline, rest)
+	case "faultbox":
+		return runFaultbox(rest)
+	default:
+		if placeholders[name] {
+			return runPlaceholder(name, rest)
+		}
+		return usage()
+	}
+}
+
+// serveHTTP runs h until SIGINT/SIGTERM.
+func serveHTTP(name, listen string, h http.Handler, onStop func()) error {
+	srv := &http.Server{Addr: listen, Handler: h, ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
 		<-ctx.Done()
+		if onStop != nil {
+			onStop()
+		}
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
-	log.Printf("%s %s (placeholder) listening on %s", name, Version, *listen)
+	log.Printf("%s %s: http on %s", name, Version, listen)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
 }
 
-func newMux(name string) *http.ServeMux {
+func runSim(name string, defMap, defTimeline []byte, args []string) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	listen := fs.String("listen", ":8080", "HTTP address for /healthz, /map, /timeline, /stats")
+	mb := fs.String("modbus", ":502", "Modbus TCP listen address")
+	mapFile := fs.String("map", "", "device map YAML (default: built-in)")
+	tlFile := fs.String("timeline", "", "timeline YAML (default: built-in normal operation)")
+	advertise := fs.String("advertise", "", "endpoint.address to publish in /map (default: the map's own)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var (
+		m   *devmap.Map
+		err error
+	)
+	if *mapFile != "" {
+		m, err = devmap.Load(*mapFile)
+	} else {
+		m, err = devmap.Parse(defMap, name+" built-in map")
+	}
+	if err != nil {
+		return err
+	}
+	var tl *timeline.Timeline
+	if *tlFile != "" {
+		tl, err = timeline.Load(*tlFile, sim.PointKinds(m))
+	} else {
+		tl, err = timeline.Parse(defTimeline, name+" built-in timeline", sim.PointKinds(m))
+	}
+	if err != nil {
+		return err
+	}
+	s, err := sim.New(m, tl, sim.WallClock())
+	if err != nil {
+		return err
+	}
+	mbs, err := s.Serve(*mb)
+	if err != nil {
+		return fmt.Errorf("modbus listen %s: %w", *mb, err)
+	}
+	log.Printf("%s: %s unit %d, %d points, modbus on %s, seed %d", name, m.Device.Site+"/"+m.Device.ID, m.Device.Unit(), len(m.Points), *mb, tl.Seed())
+	return serveHTTP(name, *listen, s.Handler(name, Version, *advertise), func() { mbs.Stop() })
+}
+
+type routeFlags []faultbox.Route
+
+func (r *routeFlags) String() string { return fmt.Sprint(*r) }
+func (r *routeFlags) Set(s string) error {
+	rt, err := faultbox.ParseRoute(s)
+	if err != nil {
+		return err
+	}
+	*r = append(*r, rt)
+	return nil
+}
+
+func runFaultbox(args []string) error {
+	fs := flag.NewFlagSet("faultbox", flag.ContinueOnError)
+	listen := fs.String("listen", ":8080", "HTTP address for /healthz and /stats")
+	var routes routeFlags
+	fs.Var(&routes, "route", "listen=upstream, e.g. :1502=ahu-sim:502 (repeatable)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if len(routes) == 0 {
+		return fmt.Errorf("faultbox: at least one -route is required")
+	}
+	box, err := faultbox.Start(routes, log.Default())
+	if err != nil {
+		return err
+	}
+	for _, r := range routes {
+		log.Printf("faultbox: %s -> %s (pass-through)", r.Listen, r.Upstream)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"component": name,
-			"status":    "ok",
-			"version":   Version,
-			"mode":      "placeholder",
-		})
+		writeJSON(w, map[string]string{"component": "faultbox", "status": "ok", "version": Version})
+	})
+	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"routes": box.Stats()})
+	})
+	return serveHTTP("faultbox", *listen, mux, box.Close)
+}
+
+func runPlaceholder(name string, args []string) error {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	listen := fs.String("listen", ":8080", "HTTP listen address for /healthz")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	return serveHTTP(name, *listen, placeholderMux(name), nil)
+}
+
+func placeholderMux(name string) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]string{"component": name, "status": "ok", "version": Version, "mode": "placeholder"})
 	})
 	return mux
 }
 
-func known(name string) bool {
-	for _, c := range components {
-		if c == name {
-			return true
-		}
+func runProbe(args []string) error {
+	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
+	simURL := fs.String("sim", "http://127.0.0.1:8080", "sim HTTP base URL")
+	mb := fs.String("modbus", "127.0.0.1:1502", "Modbus address to read through (normally faultbox)")
+	asJSON := fs.Bool("json", false, "print the report as JSON")
+	timeout := fs.Duration("timeout", 3*time.Second, "per-request timeout")
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	return false
-}
-
-func join(xs []string) string {
-	s := ""
-	for i, x := range xs {
-		if i > 0 {
-			s += "|"
-		}
-		s += x
+	rep, err := probe.Run(*simURL, *mb, *timeout)
+	if err != nil {
+		return err
 	}
-	return s
+	if *asJSON {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+	} else {
+		fmt.Printf("probe %s via %s (order %s, %d attempt(s))\n", rep.Device, rep.Modbus, rep.Order, rep.Attempts)
+		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "POINT\tTABLE\tADDR\tRAW\tGOT\tWANT\tOK")
+		for _, r := range rep.Results {
+			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%v\t%v\t%v\n", r.Point, r.Table, r.Address, r.Raw, r.Got, r.Want, r.OK)
+		}
+		tw.Flush()
+	}
+	if !rep.OK {
+		return fmt.Errorf("probe: %s: at least one point differs from the scripted value", rep.Device)
+	}
+	return nil
 }
 
 // healthcheck exits non-zero unless url answers 200. Used by compose.
@@ -121,4 +242,9 @@ func healthcheck(args []string) error {
 		return fmt.Errorf("healthcheck %s: status %d", *url, resp.StatusCode)
 	}
 	return nil
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
 }

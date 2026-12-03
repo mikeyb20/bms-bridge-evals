@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-func TestHealthzEveryComponent(t *testing.T) {
-	for _, c := range components {
-		srv := httptest.NewServer(newMux(c))
+func TestHealthzPlaceholders(t *testing.T) {
+	for c := range placeholders {
+		srv := httptest.NewServer(placeholderMux(c))
 		resp, err := http.Get(srv.URL + "/healthz")
 		if err != nil {
 			t.Fatalf("%s: %v", c, err)
@@ -27,7 +27,7 @@ func TestHealthzEveryComponent(t *testing.T) {
 }
 
 func TestHealthzRejectsWrites(t *testing.T) {
-	srv := httptest.NewServer(newMux("faultbox"))
+	srv := httptest.NewServer(placeholderMux("faultctl"))
 	defer srv.Close()
 	resp, err := http.Post(srv.URL+"/healthz", "application/json", nil)
 	if err != nil {
@@ -49,7 +49,7 @@ func TestUnknownComponent(t *testing.T) {
 }
 
 func TestHealthcheckSubcommand(t *testing.T) {
-	ok := httptest.NewServer(newMux("ahu-sim"))
+	ok := httptest.NewServer(placeholderMux("webhook-tap"))
 	defer ok.Close()
 	if err := run([]string{"healthcheck", "-url", ok.URL + "/healthz"}); err != nil {
 		t.Errorf("healthy target: %v", err)
