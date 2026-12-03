@@ -1,0 +1,10 @@
+# Bridge-wide settings for the eval stack (contracts/bridge-config.schema.json,
+# D-35). Compressed so scenarios finish in seconds; production defaults are
+# in the schema.
+schema_version: 1
+default_timezone: America/Toronto
+poll: {default_interval: 1s, comm_loss_cycles: 3}
+notify: {max_tries: 10, backoff_initial: 200ms, backoff_max: 2s, request_timeout: 2s, max_in_flight: 8}
+heartbeat: {interval: 5s}
+shelve: {max_duration: 2m}
+clock: {warn_offset: 30s, work_order_offset: 5m}
