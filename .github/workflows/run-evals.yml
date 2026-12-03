@@ -3,9 +3,9 @@
 #
 #   jobs:
 #     evals:
-#       uses: mikeyb20/bms-bridge-evals/.github/workflows/run-evals.yml@v0.1.0
+#       uses: mikeyb20/bms-bridge-evals/.github/workflows/run-evals.yml@<tag>
 #       with:
-#         evals_ref: v0.1.0            # same tag as in `uses:`
+#         evals_ref: <tag>               # same tag as in `uses:`
 #         bridge_image: ghcr.io/mikeyb20/bms-bridge/bridge:sha-<12>
 #         cmms_image:   ghcr.io/mikeyb20/bms-bridge/cmms-mock:sha-<12>
 #
@@ -56,6 +56,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Guard (AC-48) at the pinned evals ref
+        run: scripts/guard-selftest.sh && scripts/guard-all.sh
       - name: Build the lab image from this evals ref
         run: docker build --build-arg VERSION=evals-${{ inputs.evals_ref }} -t evalkit:run .
       - name: Pull bridge images
