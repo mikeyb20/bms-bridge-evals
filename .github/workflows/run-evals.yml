@@ -1,0 +1,75 @@
+# Reusable workflow: runs the eval scenarios against given bridge images.
+# The bridge repo calls it from its PR workflow at a pinned evals tag:
+#
+#   jobs:
+#     evals:
+#       uses: mikeyb20/bms-bridge-evals/.github/workflows/run-evals.yml@v0.1.0
+#       with:
+#         evals_ref: v0.1.0            # same tag as in `uses:`
+#         bridge_image: ghcr.io/mikeyb20/bms-bridge/bridge:sha-<12>
+#         cmms_image:   ghcr.io/mikeyb20/bms-bridge/cmms-mock:sha-<12>
+#
+# evals_ref must equal the tag in `uses:`. (A called workflow can't reliably
+# see its own ref, so the caller states it; CODEOWNERS on the bridge's
+# workflow file keeps both in step.) The lab image is built from that ref,
+# so sims, faultbox and scenarios come from one pinned version. No retries
+# (AC-52).
+name: run-evals
+
+on:
+  workflow_call:
+    inputs:
+      evals_ref: {required: true, type: string}
+      bridge_image: {required: true, type: string}
+      cmms_image: {required: true, type: string}
+      scenarios: {required: false, type: string, default: all}
+      seed: {required: false, type: string, default: "1"}
+  workflow_dispatch:
+    inputs:
+      evals_ref: {required: true, type: string}
+      bridge_image: {required: true, type: string}
+      cmms_image: {required: true, type: string}
+      scenarios: {required: false, type: string, default: all}
+      seed: {required: false, type: string, default: "1"}
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  evals:
+    name: bms-bridge evals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out the evals at the ref this workflow was called with
+        uses: actions/checkout@v4
+        with:
+          repository: mikeyb20/bms-bridge-evals
+          ref: ${{ inputs.evals_ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: harness/go.mod
+          cache: false
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the lab image from this evals ref
+        run: docker build --build-arg VERSION=evals-${{ inputs.evals_ref }} -t evalkit:run .
+      - name: Pull bridge images
+        run: docker pull "${{ inputs.bridge_image }}" && docker pull "${{ inputs.cmms_image }}"
+      - name: Run scenarios
+        working-directory: harness
+        env:
+          BRIDGE_IMAGE: ${{ inputs.bridge_image }}
+          CMMS_IMAGE: ${{ inputs.cmms_image }}
+          LAB_IMAGE: evalkit:run
+        run: go run ./cmd/harness run -scenario "${{ inputs.scenarios }}" -seed "${{ inputs.seed }}" -out "$RUNNER_TEMP/eval-results"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results-seed-${{ inputs.seed }}
+          path: ${{ runner.temp }}/eval-results

@@ -37,6 +37,7 @@ type Config struct {
 	SitesDir         string // absolute; mounted at /etc/bms-bridge/sites
 	SettingsFile     string // absolute; mounted at /etc/bms-bridge/bridge.yaml
 	ScenarioDir      string // absolute; mounted at /scenario in the sims
+	PreflightDir     string // absolute; seeded broken site dirs, mounted at /preflight
 	AHUTimeline      string // file name in ScenarioDir, or "" for the built-in
 	ElevatorTimeline string
 	HeartbeatTimeout string // e.g. "30s"
@@ -57,12 +58,12 @@ func slug(s string) string {
 
 // Render returns the compose file for c.
 func Render(c Config) ([]byte, error) {
-	for name, v := range map[string]string{"LabImage": c.LabImage, "BridgeImage": c.BridgeImage, "CMMSImage": c.CMMSImage, "SitesDir": c.SitesDir, "SettingsFile": c.SettingsFile, "ScenarioDir": c.ScenarioDir} {
+	for name, v := range map[string]string{"LabImage": c.LabImage, "BridgeImage": c.BridgeImage, "CMMSImage": c.CMMSImage, "SitesDir": c.SitesDir, "SettingsFile": c.SettingsFile, "ScenarioDir": c.ScenarioDir, "PreflightDir": c.PreflightDir} {
 		if v == "" {
 			return nil, fmt.Errorf("stack: %s is required", name)
 		}
 	}
-	for _, p := range []string{c.SitesDir, c.SettingsFile, c.ScenarioDir} {
+	for _, p := range []string{c.SitesDir, c.SettingsFile, c.ScenarioDir, c.PreflightDir} {
 		if !filepath.IsAbs(p) {
 			return nil, fmt.Errorf("stack: %q must be an absolute path", p)
 		}
@@ -85,8 +86,10 @@ type Stack struct {
 }
 
 // Up writes the compose file into workDir and starts the project, waiting
-// for every health check. On failure it tears the project down.
-func Up(ctx context.Context, c Config, workDir string, timeout time.Duration) (*Stack, error) {
+// for every health check. services limits which services start (empty =
+// all); pre-flight uses this to keep the bridge process off. On failure it
+// tears the project down.
+func Up(ctx context.Context, c Config, workDir string, timeout time.Duration, services ...string) (*Stack, error) {
 	y, err := Render(c)
 	if err != nil {
 		return nil, err
@@ -99,9 +102,10 @@ func Up(ctx context.Context, c Config, workDir string, timeout time.Duration) (*
 		return nil, err
 	}
 	s := &Stack{cfg: c, file: f}
-	if _, err := s.compose(ctx, "up", "-d", "--wait", "--wait-timeout", fmt.Sprint(int(timeout.Seconds()))); err != nil {
+	args := append([]string{"up", "-d", "--wait", "--wait-timeout", fmt.Sprint(int(timeout.Seconds()))}, services...)
+	if out, err := s.compose(ctx, args...); err != nil {
 		s.Down(context.Background(), workDir)
-		return nil, fmt.Errorf("compose up %s: %w", c.Project(), err)
+		return nil, fmt.Errorf("compose up %s: %w\n%s", c.Project(), err, tail(out, 2000))
 	}
 	return s, nil
 }
@@ -170,4 +174,11 @@ func (s *Stack) compose(ctx context.Context, args ...string) (string, error) {
 		return out.String(), fmt.Errorf("docker %s: %w", strings.Join(args, " "), err)
 	}
 	return out.String(), nil
+}
+
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[len(s)-n:]
 }

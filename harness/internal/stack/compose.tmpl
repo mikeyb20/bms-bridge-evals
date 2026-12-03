@@ -6,6 +6,7 @@ services:
     image: {{.LabImage}}
     command: ["ahu-sim", "-advertise", "faultbox:1502"{{if .AHUTimeline}}, "-timeline", "/scenario/{{.AHUTimeline}}"{{end}}]
     volumes: ["{{.ScenarioDir}}:/scenario:ro"]
+    ports: ["127.0.0.1::8080"]
     healthcheck: &hc
       test: ["CMD", "/evalkit", "healthcheck"]
       interval: 1s
@@ -15,6 +16,7 @@ services:
     image: {{.LabImage}}
     command: ["elevator-sim", "-advertise", "faultbox:1503"{{if .ElevatorTimeline}}, "-timeline", "/scenario/{{.ElevatorTimeline}}"{{end}}]
     volumes: ["{{.ScenarioDir}}:/scenario:ro"]
+    ports: ["127.0.0.1::8080"]
     healthcheck: *hc
   faultbox:
     image: {{.LabImage}}
@@ -59,6 +61,7 @@ services:
     volumes:
       - "{{.SitesDir}}:/etc/bms-bridge/sites:ro"
       - "{{.SettingsFile}}:/etc/bms-bridge/bridge.yaml:ro"
+      - "{{.PreflightDir}}:/preflight:ro"   # seeded broken site dirs for `bridge validate` (AC-40); never loaded by `run`
     ports: ["127.0.0.1::8080"]
     healthcheck:
       test: ["CMD", "/bridge", "healthcheck"]

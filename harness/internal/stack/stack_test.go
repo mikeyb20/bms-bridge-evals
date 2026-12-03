@@ -9,7 +9,7 @@ func cfg() Config {
 	return Config{
 		Scenario: "Link Drop", Seed: 42,
 		LabImage: "ghcr.io/mikeyb20/bms-bridge-evals:v0.0.2", BridgeImage: "ghcr.io/mikeyb20/bms-bridge/bridge:sha-abc", CMMSImage: "ghcr.io/mikeyb20/bms-bridge/cmms-mock:sha-abc",
-		SitesDir: "/r/sites", SettingsFile: "/r/bridge.yaml", ScenarioDir: "/r/scn", AHUTimeline: "ahu.yaml",
+		SitesDir: "/r/sites", SettingsFile: "/r/bridge.yaml", ScenarioDir: "/r/scn", PreflightDir: "/r/pre", AHUTimeline: "ahu.yaml",
 		Secret: "s3cret", APIToken: "tok",
 	}
 }

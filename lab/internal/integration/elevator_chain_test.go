@@ -63,3 +63,36 @@ func TestElevatorCountersAreCDABOnTheWire(t *testing.T) {
 		t.Errorf("mode raw: %d %v, want 2 (fire_phase_1)", mode, err)
 	}
 }
+
+func TestControlOverlayDrivesTheWireNow(t *testing.T) {
+	r := startMap(t, elevator.Map, elevScript)
+	if err := r.sim.Override(map[string]any{"mode": 3.0, "alarm_button": true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []map[string]any{{"nope": 1.0}, {"mode": true}, {"running": 1.0}, {"starts": -5.0}} {
+		if err := r.sim.Override(bad); err == nil {
+			t.Errorf("override %v: want error", bad)
+		}
+	}
+	res, err := probePoints(t, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, x := range res {
+		if !x.OK {
+			t.Errorf("%s: probe mismatch %v vs %v", x.Point, x.Got, x.Want)
+		}
+		got[x.Point] = x.Got
+	}
+	if got["mode"] != 3.0 || got["alarm_button"] != true {
+		t.Errorf("overlay not on the wire: %v", got)
+	}
+	r.sim.ClearOverrides()
+	res, _ = probePoints(t, r)
+	for _, x := range res {
+		if x.Point == "mode" && x.Got != 0.0 {
+			t.Errorf("after clear, mode = %v, want timeline value 0", x.Got)
+		}
+	}
+}

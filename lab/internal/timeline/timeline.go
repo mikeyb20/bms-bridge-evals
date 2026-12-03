@@ -222,3 +222,7 @@ func toValue(v any, numeric bool) (Value, error) {
 	}
 	return Value{Bool: b}, nil
 }
+
+// ToValue converts a JSON/YAML scalar to a Value of the given kind
+// (numeric or bool). Used by the sim's control overlay.
+func ToValue(v any, numeric bool) (Value, error) { return toValue(v, numeric) }
