@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mikeyb20/bms-bridge-evals/contracts/bridge-config.schema.json",
+  "title": "bms-bridge bridge-wide settings (bridge.yaml)",
+  "description": "Optional file, default path /etc/bms-bridge/bridge.yaml (flag --settings, env BRIDGE_SETTINGS). Every field has a default, so a missing file means all defaults. No secrets here: secrets and identity stay in env (BRIDGE_ID, BRIDGE_WEBHOOK_SECRET, BRIDGE_API_TOKEN). Evals compress timers by mounting their own file, never by test flags (design/13 R15). Defaults marked [ASSUMED] in the description are spec defaults not yet field-tested. D-35.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "default_timezone": {
+      "type": "string",
+      "default": "UTC",
+      "description": "IANA zone used when a device map has no timezone (design/15 S7)"
+    },
+    "poll": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "default_interval": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$",
+          "default": "5s",
+          "description": "Used when a device map omits poll.interval"
+        },
+        "comm_loss_cycles": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 3,
+          "description": "Failed poll cycles before comm_loss (NF-03)"
+        }
+      }
+    },
+    "notify": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_tries": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 10
+        },
+        "backoff_initial": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$",
+          "default": "1s",
+          "description": "[ASSUMED]"
+        },
+        "backoff_max": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$",
+          "default": "5m",
+          "description": "[ASSUMED]"
+        },
+        "request_timeout": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$",
+          "default": "10s",
+          "description": "[ASSUMED]"
+        },
+        "max_in_flight": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 8
+        }
+      }
+    },
+    "heartbeat": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "interval": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$",
+          "default": "60s"
+        }
+      }
+    },
+    "shelve": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_duration": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$",
+          "default": "8h"
+        }
+      }
+    },
+    "clock": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "warn_offset": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$",
+          "default": "30s"
+        },
+        "work_order_offset": {
+          "type": "string",
+          "pattern": "^[0-9]+(ms|s|m|h)$",
+          "default": "5m"
+        }
+      }
+    }
+  }
+}
