@@ -1,0 +1,404 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mikeyb20/bms-bridge-evals/contracts/device-map.schema.json",
+  "title": "bms-bridge device map (one YAML file per device or site)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "device",
+    "points"
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^[0-9]+(ms|s|m|h)$"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "table",
+        "address",
+        "type"
+      ],
+      "properties": {
+        "table": {
+          "enum": [
+            "coil",
+            "discrete",
+            "holding",
+            "input"
+          ]
+        },
+        "address": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "description": "Zero-based protocol offset, never 40001-style"
+        },
+        "type": {
+          "enum": [
+            "bool",
+            "int16",
+            "uint16",
+            "int32",
+            "uint32",
+            "float32"
+          ]
+        },
+        "bit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 15,
+          "description": "Diagnostic tier (v1.x): bit within a register"
+        }
+      }
+    },
+    "point": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "source"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "units": {
+          "type": "string"
+        },
+        "scale": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        },
+        "invert": {
+          "type": "boolean"
+        },
+        "range": {
+          "type": "object",
+          "properties": {
+            "min": {
+              "type": "number"
+            },
+            "max": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "raw_min": {
+          "type": "number"
+        },
+        "raw_max": {
+          "type": "number"
+        },
+        "states": {
+          "type": "object",
+          "patternProperties": {
+            "^[0-9]+$": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "subsystem": {
+          "type": "string",
+          "description": "Elevator I/O group for GUI screen 2"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "group",
+        "points"
+      ],
+      "properties": {
+        "group": {
+          "$ref": "#/$defs/id"
+        },
+        "poll": {
+          "$ref": "#/$defs/duration"
+        },
+        "points": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/point"
+          }
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "site",
+        "family",
+        "driver",
+        "endpoint",
+        "poll"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "site": {
+          "$ref": "#/$defs/id"
+        },
+        "asset_id": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "family": {
+          "enum": [
+            "elevator",
+            "ahu"
+          ]
+        },
+        "access_tier": {
+          "enum": [
+            "gateway",
+            "diagnostic"
+          ],
+          "default": "gateway"
+        },
+        "driver": {
+          "enum": [
+            "modbus-tcp",
+            "bacnet-ip"
+          ]
+        },
+        "endpoint": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "address"
+          ],
+          "properties": {
+            "address": {
+              "type": "string"
+            },
+            "max_conns": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            },
+            "min_request_gap": {
+              "$ref": "#/$defs/duration"
+            },
+            "timeout": {
+              "$ref": "#/$defs/duration"
+            },
+            "id": {
+              "$ref": "#/$defs/id",
+              "description": "Shared by every device on one gateway address; defaults to the device id"
+            }
+          }
+        },
+        "unit_id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "poll": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "interval"
+          ],
+          "properties": {
+            "interval": {
+              "$ref": "#/$defs/duration"
+            },
+            "max_gap": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "byte_order": {
+              "enum": [
+                "big",
+                "little"
+              ]
+            },
+            "word_order": {
+              "enum": [
+                "big",
+                "little"
+              ]
+            }
+          }
+        },
+        "cmms_priority_map": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "timezone": {
+          "type": "string",
+          "pattern": "^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$",
+          "description": "IANA zone for display; wire stays UTC"
+        }
+      }
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/point"
+          },
+          {
+            "$ref": "#/$defs/group"
+          }
+        ]
+      }
+    },
+    "alarms": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "priority"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "kind": {
+            "enum": [
+              "threshold",
+              "state",
+              "mismatch",
+              "deviation",
+              "rate",
+              "range",
+              "stale",
+              "condition"
+            ]
+          },
+          "point": {
+            "$ref": "#/$defs/id"
+          },
+          "points": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "expr": {
+            "type": "string",
+            "description": "condition kind only"
+          },
+          "expect": {
+            "type": "string"
+          },
+          "on_delay": {
+            "$ref": "#/$defs/duration"
+          },
+          "off_delay": {
+            "$ref": "#/$defs/duration"
+          },
+          "deadband": {
+            "type": "number"
+          },
+          "priority": {
+            "enum": [
+              "critical",
+              "high",
+              "low"
+            ]
+          },
+          "problem_code": {
+            "type": "string"
+          },
+          "work_order": {
+            "type": "boolean",
+            "default": true
+          },
+          "suppressed_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "shelvable": {
+            "type": "boolean",
+            "default": true
+          }
+        }
+      }
+    },
+    "link_health": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "point",
+        "kind"
+      ],
+      "properties": {
+        "point": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "bit",
+            "counter"
+          ]
+        },
+        "timeout": {
+          "$ref": "#/$defs/duration"
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "counter"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "timeout"
+        ]
+      }
+    }
+  }
+}

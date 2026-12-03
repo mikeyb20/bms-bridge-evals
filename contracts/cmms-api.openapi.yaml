@@ -1,0 +1,384 @@
+openapi: 3.1.0
+info:
+  title: cmms-mock API
+  version: 0.1.0
+  license:
+    name: MIT
+    identifier: MIT
+paths:
+  /api/v1/alarm-events:
+    post:
+      summary: Webhook target. One transaction per call (receipt lookup, upsert on active WO, event, receipt).
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[0-9a-f]{64}$
+      - name: X-Timestamp
+        in: header
+        required: true
+        schema:
+          type: string
+          format: date-time
+      - name: X-Signature
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./webhook-event.schema.json
+      responses:
+        '201':
+          description: Work order created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventResult'
+        '200':
+          description: Deduplicated (open WO updated) or replay (stored response returned)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventResult'
+        '400':
+          description: Malformed body
+        '401':
+          description: Bad signature or timestamp older than 5 min
+        '422':
+          description: Schema-valid but rejected (e.g. unknown site)
+        '429':
+          description: Rate limited; bridge retries
+  /api/v1/work-orders:
+    get:
+      parameters:
+      - name: site
+        in: query
+        schema:
+          type: string
+      - name: point
+        in: query
+        schema:
+          type: string
+          description: device/point
+      - name: status
+        in: query
+        schema:
+          $ref: '#/components/schemas/Status'
+      - name: active
+        in: query
+        schema:
+          type: boolean
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkOrder'
+  /api/v1/work-orders/{id}/status:
+    post:
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - status
+              properties:
+                status:
+                  $ref: '#/components/schemas/Status'
+                by:
+                  type: string
+      responses:
+        '200':
+          description: OK
+        '404':
+          description: No such WO
+        '409':
+          description: Illegal transition
+  /api/v1/work-orders/{id}/close:
+    post:
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+      responses:
+        '200':
+          description: Closed
+        '404':
+          description: No such WO
+  /api/v1/stats:
+    get:
+      responses:
+        '200':
+          description: Counters the harness compares against webhook-tap
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - receipts
+                - replays
+                - deduplicated
+                - created
+                - repeat_callbacks
+                - rejected
+                properties:
+                  receipts:
+                    type: integer
+                  replays:
+                    type: integer
+                  deduplicated:
+                    type: integer
+                  created:
+                    type: integer
+                  repeat_callbacks:
+                    type: integer
+                  rejected:
+                    type: integer
+  /healthz:
+    get:
+      responses:
+        '200':
+          description: Healthy
+  /api/v1/heartbeats:
+    post:
+      summary: Bridge heartbeat. Watchdog, missing-WO recovery and orphan notes (spec 15, S1)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - bridge_id
+              - boot_id
+              - sent_at
+              - sites
+              - active_alarms
+              - dead_letters
+              properties:
+                bridge_id:
+                  type: string
+                boot_id:
+                  type: string
+                  format: uuid
+                sent_at:
+                  type: string
+                  format: date-time
+                sites:
+                  type: array
+                  items:
+                    type: string
+                active_alarms:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/AlarmKey'
+                dead_letters:
+                  type: integer
+      responses:
+        '200':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - server_time
+                - missing
+                properties:
+                  server_time:
+                    type: string
+                    format: date-time
+                  missing:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/AlarmKey'
+        '401':
+          description: Bad signature
+  /api/v1/events:
+    get:
+      summary: Event-only log (spec 15, S6)
+      parameters:
+      - name: site
+        in: query
+        schema:
+          type: string
+      - name: device
+        in: query
+        schema:
+          type: string
+      - name: since
+        in: query
+        schema:
+          type: string
+          format: date-time
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Event'
+components:
+  schemas:
+    Status:
+      enum:
+      - open
+      - assigned
+      - in_progress
+      - on_hold
+      - completed
+      - closed
+      - cancelled
+    EventResult:
+      type: object
+      required:
+      - result
+      - work_order_id
+      properties:
+        result:
+          enum:
+          - created
+          - deduplicated
+          - replay
+          - noted
+          - event_logged
+        work_order_id:
+          type:
+          - integer
+          - 'null'
+    WorkOrder:
+      type: object
+      required:
+      - id
+      - site
+      - point
+      - alarm_type
+      - priority
+      - status
+      - is_active
+      - repeat_callback
+      - opened_at
+      - event_count
+      - last_seq
+      properties:
+        id:
+          type: integer
+        site:
+          type: string
+        point:
+          type: string
+          description: device/point
+        alarm_type:
+          type: string
+        asset_id:
+          type:
+          - string
+          - 'null'
+        location:
+          type:
+          - string
+          - 'null'
+        problem_code:
+          type:
+          - string
+          - 'null'
+        priority:
+          enum:
+          - critical
+          - high
+          - low
+        status:
+          $ref: '#/components/schemas/Status'
+        is_active:
+          type: boolean
+        related_to:
+          type:
+          - integer
+          - 'null'
+        repeat_callback:
+          type: boolean
+        opened_at:
+          type: string
+          format: date-time
+        closed_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        event_count:
+          type: integer
+        last_seq:
+          type: integer
+    AlarmKey:
+      type: object
+      required:
+      - site
+      - device
+      - point
+      - alarm_type
+      properties:
+        site:
+          type: string
+        device:
+          type: string
+        point:
+          type: string
+        alarm_type:
+          type: string
+        priority:
+          enum:
+          - critical
+          - high
+          - low
+        work_order:
+          type: boolean
+    Event:
+      type: object
+      required:
+      - id
+      - site
+      - device
+      - point
+      - event_type
+      - occurred_at
+      properties:
+        id:
+          type: integer
+        site:
+          type: string
+        device:
+          type: string
+        point:
+          type: string
+        event_type:
+          type: string
+        state:
+          type:
+          - string
+          - 'null'
+        detail:
+          type: object
+        occurred_at:
+          type: string
+          format: date-time

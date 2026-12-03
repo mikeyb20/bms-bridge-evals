@@ -1,0 +1,45 @@
+openapi: 3.1.0
+info: {title: faultctl API (evals repo), version: 0.1.0, license: {name: MIT, identifier: MIT}, description: 'Drives faultbox, sims and webhook-tap. Used by the harness, the demo and the fault lab panel. The bridge never calls it.'}
+paths:
+  /faults:
+    get:
+      summary: Active faults
+      responses: {'200': {description: OK, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/FaultInstance'}}}}}}
+    post:
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: '#/components/schemas/FaultRequest'}}}
+      responses:
+        '201': {description: Injected, content: {application/json: {schema: {$ref: '#/components/schemas/FaultInstance'}}}}
+        '400': {description: Unknown fault or bad params}
+  /faults/{id}:
+    delete:
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'204': {description: Reverted}, '404': {description: No such fault}}
+  /healthz:
+    get: {responses: {'200': {description: Healthy}}}
+components:
+  schemas:
+    FaultRequest:
+      type: object
+      required: [fault, target]
+      properties:
+        fault: {enum: [link_drop, byte_order_swap, alarm_storm], description: 'v1 set; later faults add values here'}
+        target:
+          type: object
+          required: [site, device]
+          properties: {site: {type: string}, device: {type: string}, point: {type: string}}
+        params:
+          type: object
+          description: 'link_drop: {mode: reset|blackhole}. byte_order_swap: {word_order: CDAB}. alarm_storm: {period: 0.5s, replay: 5}'
+        duration: {type: string, pattern: '^[0-9]+(ms|s|m)$'}
+    FaultInstance:
+      type: object
+      required: [id, fault, target, layer, started_at]
+      properties:
+        id: {type: string}
+        fault: {type: string}
+        target: {type: object}
+        layer: {enum: [network, device, transport, clock]}
+        started_at: {type: string, format: date-time}
+        expires_at: {type: [string, 'null'], format: date-time}

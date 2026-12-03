@@ -1,0 +1,85 @@
+# Evals repo CI. Runs on every PR and on main.
+# Jobs: Go build/test per module, the AC-48 no-bridge-deps guard (plus its
+# self-test, so we know it can fail), contract structure, and the lab image.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    name: go (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [harness, lab]
+    defaults:
+      run:
+        working-directory: ${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ matrix.module }}/go.mod
+          cache: false
+      - name: gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  guard:
+    name: no-bridge-deps guard (AC-48)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: harness/go.mod
+          cache: false
+      - name: Guard self-test (guard must reject a fake bridge import)
+        run: scripts/guard-selftest.sh
+      - name: Guard every module
+        run: scripts/guard-all.sh
+
+  contracts:
+    name: contracts parse and schema check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyyaml==6.0.2 jsonschema==4.23.0
+      - run: python3 scripts/check_contracts.py contracts
+
+  image:
+    name: lab image builds and every component is healthy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build --build-arg VERSION=ci-${{ github.sha }} -t evalkit:ci .
+      - name: Start each component and probe it
+        run: |
+          set -euo pipefail
+          for c in ahu-sim elevator-sim faultbox webhook-tap faultctl; do
+            docker run -d --name "$c" evalkit:ci "$c"
+          done
+          sleep 2
+          for c in ahu-sim elevator-sim faultbox webhook-tap faultctl; do
+            docker exec "$c" /evalkit healthcheck
+            echo "$c healthy"
+          done
+      - if: always()
+        run: docker ps -a; for c in ahu-sim elevator-sim faultbox webhook-tap faultctl; do docker logs "$c" || true; done

@@ -1,0 +1,102 @@
+{
+  "description": "Condition-language test vectors (D-27). Every ConditionEngine must give `expect` for each row. `unknown` = a referenced point is missing or bad quality: never alarms. `compile_error` = rejected at load.",
+  "version": 1,
+  "vectors": [
+    {
+      "expr": "alarm_button && !running",
+      "points": {
+        "alarm_button": true,
+        "running": false
+      },
+      "expect": true
+    },
+    {
+      "expr": "alarm_button && !running",
+      "points": {
+        "alarm_button": true,
+        "running": true
+      },
+      "expect": false
+    },
+    {
+      "expr": "alarm_button && (!in_door_zone || door_state_for > 60s)",
+      "points": {
+        "alarm_button": true,
+        "in_door_zone": true,
+        "door_state": "closed",
+        "door_state_for_s": 75
+      },
+      "expect": true
+    },
+    {
+      "expr": "alarm_button && (!in_door_zone || door_state_for > 60s)",
+      "points": {
+        "alarm_button": true,
+        "in_door_zone": true,
+        "door_state": "closed",
+        "door_state_for_s": 30
+      },
+      "expect": false
+    },
+    {
+      "expr": "mode == out_of_service",
+      "points": {
+        "mode": "out_of_service"
+      },
+      "expect": true
+    },
+    {
+      "expr": "mode == out_of_servce",
+      "points": {
+        "mode": "normal"
+      },
+      "expect": "compile_error",
+      "note": "unknown enum word fails at load"
+    },
+    {
+      "expr": "fan_status && !fan_cmd",
+      "points": {
+        "fan_status": {
+          "quality": "comm_fail"
+        },
+        "fan_cmd": false
+      },
+      "expect": "unknown"
+    },
+    {
+      "expr": "sat > 80 || sat < -40",
+      "points": {
+        "sat": 85.2
+      },
+      "expect": true
+    },
+    {
+      "expr": "sat >= 13.0 && sat <= 13.0",
+      "points": {
+        "sat": 13.0
+      },
+      "expect": true
+    },
+    {
+      "expr": "no_such_point",
+      "points": {},
+      "expect": "compile_error"
+    },
+    {
+      "expr": "running + 1",
+      "points": {
+        "running": true
+      },
+      "expect": "compile_error",
+      "note": "arithmetic is outside the subset"
+    },
+    {
+      "expr": "!(alarm_button || running)",
+      "points": {
+        "alarm_button": false,
+        "running": false
+      },
+      "expect": true
+    }
+  ]
+}
