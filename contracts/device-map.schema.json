@@ -300,7 +300,27 @@
         ],
         "properties": {
           "id": {
-            "$ref": "#/$defs/id"
+            "allOf": [
+              {
+                "$ref": "#/$defs/id"
+              },
+              {
+                "not": {
+                  "enum": [
+                    "comm_loss",
+                    "data_quality",
+                    "chattering",
+                    "monitoring_offline",
+                    "clock_skew",
+                    "shelve",
+                    "unshelve",
+                    "reconcile",
+                    "notify_rejected"
+                  ]
+                }
+              }
+            ],
+            "description": "Becomes alarm_type on the wire. Reserved built-in type names are not allowed (D-37)."
           },
           "kind": {
             "enum": [

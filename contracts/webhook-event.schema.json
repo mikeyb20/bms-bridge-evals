@@ -72,7 +72,8 @@
     },
     "alarm_type": {
       "type": "string",
-      "pattern": "^[a-z0-9_]+$"
+      "pattern": "^[a-z0-9_]+$",
+      "description": "For rules in a device map: the rule's id from that map (e.g. fire_service_phase_1). Otherwise one of the reserved built-in types: comm_loss, data_quality, chattering, monitoring_offline, clock_skew, shelve, unshelve, reconcile, notify_rejected (D-37)."
     },
     "problem_code": {
       "type": [

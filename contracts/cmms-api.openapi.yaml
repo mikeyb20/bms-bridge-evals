@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: cmms-mock API
-  version: 0.1.0
+  version: 0.1.1
   license:
     name: MIT
     identifier: MIT
@@ -373,6 +373,7 @@ components:
           type: string
         event_type:
           type: string
+          description: 'Equal to the webhook''s alarm_type: the device-map rule id, or a reserved built-in type (D-37).'
         state:
           type:
           - string
