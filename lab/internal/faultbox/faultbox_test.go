@@ -99,10 +99,15 @@ func TestParseRoute(t *testing.T) {
 	}
 }
 
+// dialSend returns a dial error rather than failing the test: in reset mode
+// faultbox accepts and sends RST at once, and the RST can land before Go's
+// non-blocking connect reads SO_ERROR, so the dial itself reports
+// ECONNRESET. A refused dial and a reset read are the same fault to a client.
 func dialSend(t *testing.T, addr string, payload []byte, wait time.Duration) ([]byte, error) {
+	t.Helper()
 	c, err := net.Dial("tcp", addr)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	defer c.Close()
 	c.Write(payload)
