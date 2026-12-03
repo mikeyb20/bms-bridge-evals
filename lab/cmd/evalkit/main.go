@@ -2,7 +2,9 @@
 //
 //	evalkit ahu-sim      [-listen :8080] [-modbus :502] [-map f] [-timeline f] [-advertise faultbox:1502]
 //	evalkit faultbox     [-listen :8080] -route :1502=ahu-sim:502 [-route ...]
-//	evalkit elevator-sim | webhook-tap | faultctl   (placeholders until M-09/M-19)
+//	evalkit elevator-sim [same flags as ahu-sim; default -advertise from map]
+//	evalkit webhook-tap  [-listen :8080] [-proxy :8090] -upstream http://cmms-mock:8080
+//	evalkit faultctl     (placeholder until M-19)
 //	evalkit probe        -sim http://ahu-sim:8080 -modbus faultbox:1502 [-json]
 //	evalkit healthcheck  [-url http://127.0.0.1:8080/healthz]
 //
@@ -18,6 +20,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -29,8 +32,10 @@ import (
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/faultbox"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/probe"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/sim"
+	"github.com/mikeyb20/bms-bridge-evals/lab/internal/tap"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/timeline"
 	"github.com/mikeyb20/bms-bridge-evals/lab/sims/ahu"
+	"github.com/mikeyb20/bms-bridge-evals/lab/sims/elevator"
 )
 
 // Version is set at build time with -ldflags "-X main.Version=...".
@@ -38,7 +43,7 @@ var Version = "dev"
 
 var components = []string{"ahu-sim", "elevator-sim", "faultbox", "webhook-tap", "faultctl"}
 
-var placeholders = map[string]bool{"elevator-sim": true, "webhook-tap": true, "faultctl": true}
+var placeholders = map[string]bool{"faultctl": true}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -62,8 +67,12 @@ func run(args []string) error {
 		return runProbe(rest)
 	case "ahu-sim":
 		return runSim(name, ahu.Map, ahu.Timeline, rest)
+	case "elevator-sim":
+		return runSim(name, elevator.Map, elevator.Timeline, rest)
 	case "faultbox":
 		return runFaultbox(rest)
+	case "webhook-tap":
+		return runTap(rest)
 	default:
 		if placeholders[name] {
 			return runPlaceholder(name, rest)
@@ -247,4 +256,28 @@ func healthcheck(args []string) error {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func runTap(args []string) error {
+	fs := flag.NewFlagSet("webhook-tap", flag.ContinueOnError)
+	listen := fs.String("listen", ":8080", "admin HTTP address: /healthz, /deliveries, /stats")
+	proxy := fs.String("proxy", ":8090", "proxy address the bridge sends webhooks to")
+	upstream := fs.String("upstream", "http://cmms-mock:8080", "CMMS base URL")
+	keep := fs.Int("keep", 100000, "deliveries kept in memory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	u, err := url.Parse(*upstream)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("webhook-tap: -upstream %q must be an absolute URL", *upstream)
+	}
+	t := tap.New(u, *keep)
+	ps := &http.Server{Addr: *proxy, Handler: t, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		log.Printf("webhook-tap: proxy %s -> %s", *proxy, u)
+		if err := ps.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("webhook-tap proxy: %v", err)
+		}
+	}()
+	return serveHTTP("webhook-tap", *listen, t.AdminHandler(Version), func() { ps.Close() })
 }

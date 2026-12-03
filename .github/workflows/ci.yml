@@ -67,7 +67,7 @@ jobs:
         run: python3 scripts/check_sim_maps.py
 
   image:
-    name: lab image, sim chain through faultbox (M-03)
+    name: lab image, sim chains through faultbox, webhook-tap
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -81,10 +81,11 @@ jobs:
           set -euo pipefail
           docker network create lab
           docker run -d --name ahu-sim --network lab -p 18081:8080 evalkit:ci ahu-sim -advertise faultbox:1502
-          docker run -d --name faultbox --network lab -p 18082:8080 evalkit:ci faultbox -route :1502=ahu-sim:502
-          for c in elevator-sim webhook-tap faultctl; do
-            docker run -d --name "$c" --network lab evalkit:ci "$c"
-          done
+          docker run -d --name elevator-sim --network lab -p 18084:8080 evalkit:ci elevator-sim -advertise faultbox:1503
+          docker run -d --name faultbox --network lab -p 18082:8080 evalkit:ci faultbox -route :1502=ahu-sim:502 -route :1503=elevator-sim:502
+          docker run -d --name faultctl --network lab evalkit:ci faultctl
+          # faultctl placeholder stands in for the CMMS as tap upstream until the bridge compose exists
+          docker run -d --name webhook-tap --network lab -p 18083:8080 -p 18090:8090 evalkit:ci webhook-tap -upstream http://faultctl:8080
           for c in ahu-sim faultbox elevator-sim webhook-tap faultctl; do
             for i in $(seq 1 20); do docker exec "$c" /evalkit healthcheck && break; sleep 0.5; done
             docker exec "$c" /evalkit healthcheck
@@ -92,24 +93,34 @@ jobs:
           done
       - name: Every AHU core point reads its scripted value through faultbox
         run: docker run --rm --network lab evalkit:ci probe -sim http://ahu-sim:8080 -modbus faultbox:1502
+      - name: Every elevator gateway point reads its scripted value through faultbox (CDAB counters)
+        run: docker run --rm --network lab evalkit:ci probe -sim http://elevator-sim:8080 -modbus faultbox:1503
+      - name: webhook-tap forwards and records a delivery
+        run: |
+          set -euo pipefail
+          curl -fsS localhost:18090/healthz
+          curl -fsS 'localhost:18083/deliveries' | tee deliveries.json
+          python3 -c "import json; d=json.load(open('deliveries.json')); assert len(d)==1 and d[0]['upstream_status']==200 and d[0]['path']=='/healthz', d; print('tap ok')"
       - name: Served /map validates against contracts/device-map.schema.json
         run: |
           curl -fsS localhost:18081/map > served-map.json
+          curl -fsS localhost:18084/map > served-elevator-map.json
           python3 - <<'PY'
           import json
           from jsonschema import Draft202012Validator
           schema = json.load(open("contracts/device-map.schema.json"))
-          doc = json.load(open("served-map.json"))
-          errs = list(Draft202012Validator(schema).iter_errors(doc))
-          for e in errs:
-              print("FAIL", "/".join(map(str, e.path)), e.message)
-          assert not errs, "served /map violates the contract"
-          assert doc["device"]["endpoint"]["address"] == "faultbox:1502"
-          print("served /map ok:", len(doc["points"]), "points")
+          for f, addr in [("served-map.json", "faultbox:1502"), ("served-elevator-map.json", "faultbox:1503")]:
+              doc = json.load(open(f))
+              errs = list(Draft202012Validator(schema).iter_errors(doc))
+              for e in errs:
+                  print("FAIL", f, "/".join(map(str, e.path)), e.message)
+              assert not errs, f + " violates the contract"
+              assert doc["device"]["endpoint"]["address"] == addr
+              print(f, "ok:", len(doc["points"]), "points")
           PY
       - name: faultbox saw reads only
         run: |
           curl -fsS localhost:18082/stats | tee stats.json
-          python3 -c "import json,sys; r=json.load(open('stats.json'))['routes'][0]; assert r['write_frames']==0 and sum(r['frames_by_fc'].values())>=6, r; print('ok')"
+          python3 -c "import json; rs=json.load(open('stats.json'))['routes']; assert len(rs)==2 and all(r['write_frames']==0 and sum(r['frames_by_fc'].values())>=6 for r in rs), rs; print('ok')"
       - if: always()
         run: for c in ahu-sim faultbox elevator-sim webhook-tap faultctl; do echo "== $c"; docker logs "$c" || true; done

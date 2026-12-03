@@ -10,8 +10,8 @@ Black-box evals, simulators and fault lab for [bms-bridge](https://github.com/mi
 | --- | --- | --- |
 | `contracts/` | Machine-readable contracts both sides build against: webhook schema, CMMS API, bridge status API, faultctl API, device-map schema, condition vectors. Contracts win over prose. Changes need Michael's approval. | v0 (M-01) |
 | `harness/` | Go module that brings up the compose stack per scenario, injects faults, and asserts end state through public interfaces only. | Empty shell (M-01); scenarios from M-09 |
-| `lab/` | Go module for the fault lab: `ahu-sim`, `elevator-sim`, `faultbox` (Modbus-aware TCP proxy), `webhook-tap` (HTTP proxy that counts real deliveries), `faultctl` (fault injection API), plus `probe` (reads a sim through faultbox with the reference decoder). One image, component picked by argument. | `ahu-sim`, `faultbox`, `probe` real (M-03); `elevator-sim`, `webhook-tap`, `faultctl` placeholders until M-09/M-19 |
-| `lab/sims/<family>/` | Each sim's register map (`map.yaml`, served at `/map`) and default timeline | AHU (M-03) |
+| `lab/` | Go module for the fault lab: `ahu-sim`, `elevator-sim`, `faultbox` (Modbus-aware TCP proxy), `webhook-tap` (HTTP proxy that counts real deliveries), `faultctl` (fault injection API), plus `probe` (reads a sim through faultbox with the reference decoder). One image, component picked by argument. | `ahu-sim`, `faultbox`, `probe` (M-03); `elevator-sim`, `webhook-tap` (M-09); `faultctl` placeholder until M-19 |
+| `lab/sims/<family>/` | Each sim's register map (`map.yaml`, served at `/map`) and default timeline | AHU (M-03), elevator gateway tier (M-09) |
 | `scripts/` | CI checks: the no-bridge-deps guard and its self-test, contract structure check. | M-01 |
 | `docs/learn/` | Learning pages: what each part is, why it was chosen, how we'd improve it. | Growing |
 | `docs/adr/` | Architecture Decision Records for eval-side choices. | Growing |
@@ -39,7 +39,9 @@ curl localhost:8080/stats   # faultbox: frames by function code, connections
 | --- | --- | --- |
 | `ahu-sim` | Modbus 502, HTTP 8080 | `/healthz`, `/map`, `/timeline`, `/stats` |
 | `faultbox` | one per `-route`, HTTP 8080 | `/healthz`, `/stats` |
-| `elevator-sim`, `webhook-tap`, `faultctl` | HTTP 8080 | `/healthz` (placeholder) |
+| `elevator-sim` | Modbus 502, HTTP 8080 | `/healthz`, `/map`, `/timeline`, `/stats` |
+| `webhook-tap` | proxy 8090, HTTP 8080 | `/healthz`, `/deliveries?after=N&path=…`, `/stats` |
+| `faultctl` | HTTP 8080 | `/healthz` (placeholder) |
 
 The image is distroless (no shell), so compose health checks use the binary itself:
 
