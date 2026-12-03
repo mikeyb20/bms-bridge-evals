@@ -1,0 +1,52 @@
+# Reusable workflow: runs the eval scenarios against given bridge images.
+# The bridge repo calls it from its PR workflow at a pinned evals tag:
+#
+#   jobs:
+#     evals:
+#       uses: mikeyb20/bms-bridge-evals/.github/workflows/run-evals.yml@v0.0.1
+#       with:
+#         evals_ref: v0.0.1            # same tag as in `uses:`
+#         bridge_image: ghcr.io/mikeyb20/bms-bridge/bridge:sha-<12>
+#         cmms_image:   ghcr.io/mikeyb20/bms-bridge/cmms-mock:sha-<12>
+#
+# v0.0.1 has 0 scenarios: it proves the wiring (checkout at the pinned ref,
+# guard, harness builds) so the bridge can make this a required check from
+# M-02. Scenarios arrive with M-09. No retries, ever (AC-52).
+name: run-evals
+
+on:
+  workflow_call:
+    inputs:
+      evals_ref: {required: true, type: string}
+      bridge_image: {required: true, type: string}
+      cmms_image: {required: true, type: string}
+      scenarios: {required: false, type: string, default: all}
+      seed: {required: false, type: string, default: "1"}
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    name: bms-bridge evals
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: mikeyb20/bms-bridge-evals
+          ref: ${{ inputs.evals_ref }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: harness/go.mod
+          cache: false
+      - name: Guard (AC-48) at the pinned evals ref
+        run: scripts/guard-selftest.sh && scripts/guard-all.sh
+      - name: Harness builds and its own tests pass
+        working-directory: harness
+        run: go test ./...
+      - name: Scenarios
+        run: |
+          echo "evals ${{ inputs.evals_ref }}: 0 scenarios at this version (they arrive with M-09)."
+          echo "bridge image: ${{ inputs.bridge_image }}"
+          echo "cmms image:   ${{ inputs.cmms_image }}"
