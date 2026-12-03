@@ -182,6 +182,23 @@ func runFaultbox(args []string) error {
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"routes": box.Stats()})
 	})
+	// Internal control API, driven by faultctl (the public fault API).
+	// Body: {"route": ":1502" or "ahu-sim:502", "mode": "pass|reset|blackhole"}
+	mux.HandleFunc("POST /control/link", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Route string        `json:"route"`
+			Mode  faultbox.Mode `json:"mode"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := box.SetMode(req.Route, req.Mode); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"routes": box.Stats()})
+	})
 	return serveHTTP("faultbox", *listen, mux, box.Close)
 }
 

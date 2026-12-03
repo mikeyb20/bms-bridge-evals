@@ -57,7 +57,29 @@ type RouteStats struct {
 	FramesByFC     map[string]int64 `json:"frames_by_fc"`
 	WriteFrames    int64            `json:"write_frames"`
 	MalformedConns int64            `json:"malformed_conns"`
+	Mode           Mode             `json:"mode"`
+	ResetConns     int64            `json:"reset_conns"`
+	BlackholedConn int64            `json:"blackholed_conns"`
 }
+
+// Mode is the link state faultbox applies to a route.
+type Mode string
+
+const (
+	// Pass forwards everything (normal).
+	Pass Mode = "pass"
+	// Reset closes every open connection with a TCP RST and resets each new
+	// one as soon as it is accepted: a gateway that rebooted or a switch
+	// port that bounced. The bridge sees errors at once.
+	Reset Mode = "reset"
+	// Blackhole accepts connections but never forwards or answers: a
+	// cable pulled behind a switch, or a firewall dropping packets. The
+	// bridge sees only timeouts, the harder case to detect quickly.
+	Blackhole Mode = "blackhole"
+)
+
+// Valid reports whether m is a known mode.
+func (m Mode) Valid() bool { return m == Pass || m == Reset || m == Blackhole }
 
 // WriteFCs are the Modbus function codes that change device state.
 var WriteFCs = map[byte]bool{0x05: true, 0x06: true, 0x0F: true, 0x10: true, 0x16: true, 0x17: true}
@@ -66,8 +88,17 @@ type route struct {
 	r  Route
 	ln net.Listener
 
-	mu sync.Mutex
-	st RouteStats
+	mu    sync.Mutex
+	st    RouteStats
+	conns map[*pconn]struct{}
+}
+
+// pconn is one proxied client connection.
+type pconn struct {
+	client, up net.Conn
+	// holed is set when the connection saw a blackhole; it is closed when
+	// the route returns to pass, because its byte stream is out of step.
+	holed bool
 }
 
 // Box is a running faultbox.
@@ -89,7 +120,7 @@ func Start(routes []Route, logger *log.Logger) (*Box, error) {
 			b.Close()
 			return nil, fmt.Errorf("faultbox listen %s: %w", r.Listen, err)
 		}
-		rt := &route{r: r, ln: ln, st: RouteStats{Route: r, FramesByFC: map[string]int64{}}}
+		rt := &route{r: r, ln: ln, st: RouteStats{Route: r, FramesByFC: map[string]int64{}, Mode: Pass}, conns: map[*pconn]struct{}{}}
 		rt.st.Listen = ln.Addr().String()
 		b.routes = append(b.routes, rt)
 		b.wg.Add(1)
@@ -107,6 +138,58 @@ func (b *Box) Close() {
 		r.ln.Close()
 	}
 	b.wg.Wait()
+}
+
+// SetMode changes a route's link state. route is the route's configured
+// listen address (e.g. ":1502") or its upstream (e.g. "ahu-sim:502").
+func (b *Box) SetMode(route string, m Mode) error {
+	if !m.Valid() {
+		return fmt.Errorf("unknown mode %q (pass|reset|blackhole)", m)
+	}
+	for _, rt := range b.routes {
+		if rt.r.Listen != route && rt.r.Upstream != route && rt.st.Listen != route {
+			continue
+		}
+		rt.mu.Lock()
+		prev := rt.st.Mode
+		rt.st.Mode = m
+		var toClose []*pconn
+		for c := range rt.conns {
+			switch {
+			case m == Reset:
+				toClose = append(toClose, c)
+			case m == Blackhole:
+				c.holed = true
+			case m == Pass && prev == Blackhole && c.holed:
+				toClose = append(toClose, c)
+			}
+		}
+		if m == Reset {
+			rt.st.ResetConns += int64(len(toClose))
+		}
+		rt.mu.Unlock()
+		for _, c := range toClose {
+			rst(c.client)
+			c.up.Close()
+		}
+		b.log.Printf("faultbox %s: mode %s -> %s", rt.r.Listen, prev, m)
+		return nil
+	}
+	return fmt.Errorf("no route %q", route)
+}
+
+func (rt *route) mode() Mode {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.st.Mode
+}
+
+// rst closes c with SO_LINGER 0, which sends a TCP RST instead of FIN.
+func rst(c net.Conn) {
+	if tc, ok := c.(*net.TCPConn); ok {
+		tc.SetLinger(0)
+	}
+	c.Close()
 }
 
 // Stats returns a copy of every route's counters.
@@ -142,6 +225,22 @@ func (b *Box) accept(rt *route) {
 }
 
 func (b *Box) handle(rt *route, client net.Conn) {
+	switch rt.mode() {
+	case Reset:
+		rt.mu.Lock()
+		rt.st.ResetConns++
+		rt.mu.Unlock()
+		rst(client)
+		return
+	case Blackhole:
+		rt.mu.Lock()
+		rt.st.BlackholedConn++
+		rt.mu.Unlock()
+		// Swallow everything; never dial upstream, never answer. Ends when
+		// the client gives up or the route returns to pass.
+		b.swallow(rt, client)
+		return
+	}
 	defer client.Close()
 	up, err := net.DialTimeout("tcp", rt.r.Upstream, 3*time.Second)
 	if err != nil {
@@ -153,7 +252,9 @@ func (b *Box) handle(rt *route, client net.Conn) {
 	}
 	defer up.Close()
 
+	pc := &pconn{client: client, up: up}
 	rt.mu.Lock()
+	rt.conns[pc] = struct{}{}
 	rt.st.ConnsActive++
 	rt.st.ConnsTotal++
 	if rt.st.ConnsActive > rt.st.ConnsMax {
@@ -162,18 +263,19 @@ func (b *Box) handle(rt *route, client net.Conn) {
 	rt.mu.Unlock()
 	defer func() {
 		rt.mu.Lock()
+		delete(rt.conns, pc)
 		rt.st.ConnsActive--
 		rt.mu.Unlock()
 	}()
 
 	done := make(chan struct{}, 2)
-	go func() { // server -> client: raw copy
-		io.Copy(client, up)
+	go func() { // server -> client: raw copy, dropped while blackholed
+		copyGated(rt, client, up)
 		closeWrite(client)
 		done <- struct{}{}
 	}()
 	go func() { // client -> server: frame aware
-		b.forwardFrames(rt, client, up)
+		b.forwardFrames(rt, client, gatedWriter{rt, up})
 		closeWrite(up)
 		done <- struct{}{}
 	}()
@@ -220,6 +322,43 @@ func (b *Box) forwardFrames(rt *route, src io.Reader, dst io.Writer) {
 		}
 		rt.mu.Unlock()
 		if _, err := dst.Write(frame); err != nil {
+			return
+		}
+	}
+}
+
+// gatedWriter drops writes while the route is blackholed.
+type gatedWriter struct {
+	rt *route
+	w  io.Writer
+}
+
+func (g gatedWriter) Write(p []byte) (int, error) {
+	if g.rt.mode() == Blackhole {
+		return len(p), nil
+	}
+	return g.w.Write(p)
+}
+
+func copyGated(rt *route, dst io.Writer, src io.Reader) {
+	io.Copy(gatedWriter{rt, dst}, src)
+}
+
+// swallow reads and discards a blackholed client's bytes until it closes or
+// the route leaves blackhole, then closes it with RST (its stream is lost).
+func (b *Box) swallow(rt *route, c net.Conn) {
+	defer rst(c)
+	buf := make([]byte, 512)
+	for {
+		c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+		_, err := c.Read(buf)
+		if rt.mode() != Blackhole {
+			return
+		}
+		if err != nil {
+			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				continue
+			}
 			return
 		}
 	}
