@@ -2,6 +2,7 @@ package scenario
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,12 @@ func TestTimingMatchesConfig(t *testing.T) {
 func TestPreflightDirsHaveOneSeededError(t *testing.T) {
 	for _, dir := range []string{"bad-address", "unknown-rule-point", "shared-address"} {
 		changed := 0
-		for _, f := range []string{"ahu-1.yaml", "elevator-1.yaml"} {
+		files, _ := filepath.Glob("../../sites/eval/*.yaml")
+		if len(files) < 3 {
+			t.Fatalf("eval site files: %v", files)
+		}
+		for _, path := range files {
+			f := filepath.Base(path)
 			a, _ := os.ReadFile("../../sites/eval/" + f)
 			b, err := os.ReadFile("../../sites/preflight/" + dir + "/" + f)
 			if err != nil {

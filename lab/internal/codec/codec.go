@@ -51,6 +51,16 @@ func (o Order) String() string {
 	}
 }
 
+// ParseOrder is the inverse of String.
+func ParseOrder(s string) (Order, error) {
+	for _, o := range []Order{{}, {WordLittle: true}, {ByteLittle: true}, {ByteLittle: true, WordLittle: true}} {
+		if o.String() == s {
+			return o, nil
+		}
+	}
+	return Order{}, fmt.Errorf("byte/word order %q: want ABCD, CDAB, BADC or DCBA", s)
+}
+
 // EncodeBool returns the raw bit for an engineering bool.
 func EncodeBool(p devmap.Point, v bool) bool { return v != p.Invert }
 

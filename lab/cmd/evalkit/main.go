@@ -1,8 +1,8 @@
 // Command evalkit is the single entrypoint of the eval lab image.
 //
-//	evalkit ahu-sim      [-listen :8080] [-modbus :502] [-map f] [-timeline f] [-advertise faultbox:1502]
+//	evalkit ahu-sim      [-listen :8080] [-modbus :502] [-map f]... [-timeline [dev=]f]... [-advertise faultbox:1502]
 //	evalkit faultbox     [-listen :8080] -route :1502=ahu-sim:502 [-route ...]
-//	evalkit elevator-sim [same flags as ahu-sim; default -advertise from map]
+//	evalkit elevator-sim [same flags as ahu-sim; two cars, units 1 and 2]
 //	evalkit webhook-tap  [-listen :8080] [-proxy :8090] -upstream http://cmms-mock:8080
 //	evalkit faultctl     (placeholder until M-19)
 //	evalkit probe        -sim http://ahu-sim:8080 -modbus faultbox:1502 [-json]
@@ -34,6 +34,7 @@ import (
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/sim"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/tap"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/timeline"
+	"github.com/mikeyb20/bms-bridge-evals/lab/sims"
 	"github.com/mikeyb20/bms-bridge-evals/lab/sims/ahu"
 	"github.com/mikeyb20/bms-bridge-evals/lab/sims/elevator"
 )
@@ -66,9 +67,9 @@ func run(args []string) error {
 	case "probe":
 		return runProbe(rest)
 	case "ahu-sim":
-		return runSim(name, ahu.Map, ahu.Timeline, rest)
+		return runSim(name, ahu.Devices, rest)
 	case "elevator-sim":
-		return runSim(name, elevator.Map, elevator.Timeline, rest)
+		return runSim(name, elevator.Devices, rest)
 	case "faultbox":
 		return runFaultbox(rest)
 	case "webhook-tap":
@@ -102,47 +103,99 @@ func serveHTTP(name, listen string, h http.Handler, onStop func()) error {
 	return nil
 }
 
-func runSim(name string, defMap, defTimeline []byte, args []string) error {
+// multiFlag collects a repeatable string flag.
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+// runSim serves a device set behind one Modbus endpoint (a gateway when
+// there are several units). -map replaces the built-in maps; -timeline
+// replaces one device's timeline, as device=file or, for a single device,
+// just file.
+func runSim(name string, builtin []sims.Device, args []string) error {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	listen := fs.String("listen", ":8080", "HTTP address for /healthz, /map, /timeline, /stats")
+	listen := fs.String("listen", ":8080", "HTTP address for /healthz, /maps, /map, /timeline, /stats, /control")
 	mb := fs.String("modbus", ":502", "Modbus TCP listen address")
-	mapFile := fs.String("map", "", "device map YAML (default: built-in)")
-	tlFile := fs.String("timeline", "", "timeline YAML (default: built-in normal operation)")
+	var mapFiles, tlFiles multiFlag
+	fs.Var(&mapFiles, "map", "device map YAML, repeatable (default: built-in set)")
+	fs.Var(&tlFiles, "timeline", "timeline YAML as [device=]file, repeatable (default: built-in)")
 	advertise := fs.String("advertise", "", "endpoint.address to publish in /map (default: the map's own)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	var (
-		m   *devmap.Map
-		err error
-	)
-	if *mapFile != "" {
-		m, err = devmap.Load(*mapFile)
+	type dev struct {
+		m  *devmap.Map
+		tl []byte
+		tn string
+	}
+	var devs []dev
+	if len(mapFiles) > 0 {
+		for _, f := range mapFiles {
+			m, err := devmap.Load(f)
+			if err != nil {
+				return err
+			}
+			devs = append(devs, dev{m: m})
+		}
 	} else {
-		m, err = devmap.Parse(defMap, name+" built-in map")
+		for i, d := range builtin {
+			m, err := devmap.Parse(d.Map, fmt.Sprintf("%s built-in map %d", name, i+1))
+			if err != nil {
+				return err
+			}
+			devs = append(devs, dev{m: m, tl: d.Timeline, tn: name + " built-in timeline for " + m.Device.ID})
+		}
 	}
+	for _, f := range tlFiles {
+		id, file, ok := strings.Cut(f, "=")
+		if !ok {
+			if len(devs) != 1 {
+				return fmt.Errorf("-timeline %s: several devices here, use device=file", f)
+			}
+			id, file = devs[0].m.Device.ID, f
+		}
+		found := false
+		for i := range devs {
+			if devs[i].m.Device.ID == id {
+				b, err := os.ReadFile(file)
+				if err != nil {
+					return err
+				}
+				devs[i].tl, devs[i].tn, found = b, file, true
+			}
+		}
+		if !found {
+			return fmt.Errorf("-timeline %s: no device %q", f, id)
+		}
+	}
+	clock := sim.WallClock() // one clock: every unit plays its timeline from the same start
+	var all []*sim.Sim
+	for _, d := range devs {
+		if d.tl == nil {
+			return fmt.Errorf("%s: no timeline for %s", name, d.m.Device.ID)
+		}
+		tl, err := timeline.Parse(d.tl, d.tn, sim.PointKinds(d.m))
+		if err != nil {
+			return err
+		}
+		s, err := sim.New(d.m, tl, clock)
+		if err != nil {
+			return err
+		}
+		all = append(all, s)
+		log.Printf("%s: %s unit %d, %d points, seed %d", name, d.m.Device.Site+"/"+d.m.Device.ID, d.m.Device.Unit(), len(d.m.Points), tl.Seed())
+	}
+	g, err := sim.NewGateway(all...)
 	if err != nil {
 		return err
 	}
-	var tl *timeline.Timeline
-	if *tlFile != "" {
-		tl, err = timeline.Load(*tlFile, sim.PointKinds(m))
-	} else {
-		tl, err = timeline.Parse(defTimeline, name+" built-in timeline", sim.PointKinds(m))
-	}
-	if err != nil {
-		return err
-	}
-	s, err := sim.New(m, tl, sim.WallClock())
-	if err != nil {
-		return err
-	}
-	mbs, err := s.Serve(*mb)
+	mbs, err := g.Serve(*mb)
 	if err != nil {
 		return fmt.Errorf("modbus listen %s: %w", *mb, err)
 	}
-	log.Printf("%s: %s unit %d, %d points, modbus on %s, seed %d", name, m.Device.Site+"/"+m.Device.ID, m.Device.Unit(), len(m.Points), *mb, tl.Seed())
-	return serveHTTP(name, *listen, s.Handler(name, Version, *advertise), func() { mbs.Stop() })
+	log.Printf("%s: modbus on %s", name, *mb)
+	return serveHTTP(name, *listen, g.Handler(name, Version, *advertise), func() { mbs.Stop() })
 }
 
 type routeFlags []faultbox.Route
@@ -228,25 +281,32 @@ func runProbe(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	rep, err := probe.Run(*simURL, *mb, *timeout)
+	reps, err := probe.RunAll(*simURL, *mb, *timeout)
 	if err != nil {
 		return err
 	}
 	if *asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		_ = enc.Encode(rep)
-	} else {
-		fmt.Printf("probe %s via %s (order %s, %d attempt(s))\n", rep.Device, rep.Modbus, rep.Order, rep.Attempts)
-		tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-		fmt.Fprintln(tw, "POINT\tTABLE\tADDR\tRAW\tGOT\tWANT\tOK")
-		for _, r := range rep.Results {
-			fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%v\t%v\t%v\n", r.Point, r.Table, r.Address, r.Raw, r.Got, r.Want, r.OK)
-		}
-		tw.Flush()
+		_ = enc.Encode(reps)
 	}
-	if !rep.OK {
-		return fmt.Errorf("probe: %s: at least one point differs from the scripted value", rep.Device)
+	var bad []string
+	for _, rep := range reps {
+		if !*asJSON {
+			fmt.Printf("probe %s via %s (order %s, %d attempt(s))\n", rep.Device, rep.Modbus, rep.Order, rep.Attempts)
+			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "POINT\tTABLE\tADDR\tRAW\tGOT\tWANT\tOK")
+			for _, r := range rep.Results {
+				fmt.Fprintf(tw, "%s\t%s\t%d\t%s\t%v\t%v\t%v\n", r.Point, r.Table, r.Address, r.Raw, r.Got, r.Want, r.OK)
+			}
+			tw.Flush()
+		}
+		if !rep.OK {
+			bad = append(bad, rep.Device)
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("probe: %s: at least one point differs from the scripted value", strings.Join(bad, ", "))
 	}
 	return nil
 }

@@ -93,7 +93,7 @@ jobs:
           done
       - name: Every AHU core point reads its scripted value through faultbox
         run: docker run --rm --network lab evalkit:ci probe -sim http://ahu-sim:8080 -modbus faultbox:1502
-      - name: Every elevator gateway point reads its scripted value through faultbox (CDAB counters)
+      - name: Every point of both elevator cars (units 1, 2 behind one gateway) reads its scripted value through faultbox (CDAB counters)
         run: docker run --rm --network lab evalkit:ci probe -sim http://elevator-sim:8080 -modbus faultbox:1503
       - name: webhook-tap forwards and records a delivery
         run: |
@@ -103,20 +103,22 @@ jobs:
           python3 -c "import json; d=json.load(open('deliveries.json')); assert len(d)==1 and d[0]['upstream_status']==200 and d[0]['path']=='/healthz', d; print('tap ok')"
       - name: Served /map validates against contracts/device-map.schema.json
         run: |
-          curl -fsS localhost:18081/map > served-map.json
-          curl -fsS localhost:18084/map > served-elevator-map.json
+          curl -fsS localhost:18081/maps > served-ahu-maps.json
+          curl -fsS localhost:18084/maps > served-elevator-maps.json
           python3 - <<'PY'
           import json
           from jsonschema import Draft202012Validator
           schema = json.load(open("contracts/device-map.schema.json"))
-          for f, addr in [("served-map.json", "faultbox:1502"), ("served-elevator-map.json", "faultbox:1503")]:
-              doc = json.load(open(f))
-              errs = list(Draft202012Validator(schema).iter_errors(doc))
-              for e in errs:
-                  print("FAIL", f, "/".join(map(str, e.path)), e.message)
-              assert not errs, f + " violates the contract"
-              assert doc["device"]["endpoint"]["address"] == addr
-              print(f, "ok:", len(doc["points"]), "points")
+          for f, addr, n in [("served-ahu-maps.json", "faultbox:1502", 1), ("served-elevator-maps.json", "faultbox:1503", 2)]:
+              docs = json.load(open(f))
+              assert len(docs) == n, f"{f}: want {n} devices, got {len(docs)}"
+              for doc in docs:
+                  errs = list(Draft202012Validator(schema).iter_errors(doc))
+                  for e in errs:
+                      print("FAIL", f, doc["device"]["id"], "/".join(map(str, e.path)), e.message)
+                  assert not errs, f + " violates the contract"
+                  assert doc["device"]["endpoint"]["address"] == addr
+                  print(f, doc["device"]["id"], "ok:", len(doc["points"]), "points")
           PY
       - name: faultbox saw reads only
         run: |

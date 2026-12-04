@@ -18,3 +18,4 @@ initial:
   in_door_zone: true
   fire_hat_flashing: false
   alarm_button: false
+  gw_ctrl_comm_ok: true

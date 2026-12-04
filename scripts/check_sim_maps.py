@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate every sim register map (lab/sims/*/map.yaml) and every eval site
+"""Validate every sim register map (lab/sims/*/map*.yaml) and every eval site
 file the bridge loads (harness/sites/eval/*.yaml) against
 contracts/device-map.schema.json, and the eval bridge settings against
 contracts/bridge-config.schema.json when that contract is present."""
@@ -13,7 +13,7 @@ from jsonschema import Draft202012Validator
 root = pathlib.Path(__file__).resolve().parent.parent
 schema = json.loads((root / "contracts/device-map.schema.json").read_text())
 validator = Draft202012Validator(schema)
-maps = sorted((root / "lab/sims").glob("*/map.yaml")) + sorted((root / "harness/sites/eval").glob("*.yaml"))
+maps = sorted((root / "lab/sims").glob("*/map*.yaml")) + sorted((root / "harness/sites/eval").glob("*.yaml"))
 failed = 0
 for path in maps:
     doc = yaml.safe_load(path.read_text())

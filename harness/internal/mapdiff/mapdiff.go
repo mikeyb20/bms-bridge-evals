@@ -3,7 +3,8 @@
 // before any scenario runs. A disagreement means the scenario would test a
 // misconfiguration, not the bridge, so the run stops with the diff.
 //
-// Compared: device identity (site, id), unit id, byte/word order, and per
+// Compared: device identity (site, id), endpoint id (what comm loss rolls
+// up to), unit id, byte/word order, link_health point and kind, and per
 // point: table, address, type, scale, offset, invert, states. Ignored:
 // names, tags, units, ranges and alarms (bridge-side concerns the sim
 // doesn't publish), and endpoint addresses (deployment detail).
@@ -23,12 +24,34 @@ type Map struct {
 		ID       string `json:"id" yaml:"id"`
 		Site     string `json:"site" yaml:"site"`
 		UnitID   *int   `json:"unit_id" yaml:"unit_id"`
+		Endpoint struct {
+			ID string `json:"id" yaml:"id"`
+		} `json:"endpoint" yaml:"endpoint"`
 		Encoding *struct {
 			ByteOrder string `json:"byte_order" yaml:"byte_order"`
 			WordOrder string `json:"word_order" yaml:"word_order"`
 		} `json:"encoding" yaml:"encoding"`
 	} `json:"device" yaml:"device"`
+	LinkHealth *struct {
+		Point string `json:"point" yaml:"point"`
+		Kind  string `json:"kind" yaml:"kind"`
+	} `json:"link_health" yaml:"link_health"`
 	Points []Point `json:"points" yaml:"points"`
+}
+
+// EndpointID is the device's endpoint id (defaults to the device id).
+func (m *Map) EndpointID() string {
+	if m.Device.Endpoint.ID != "" {
+		return m.Device.Endpoint.ID
+	}
+	return m.Device.ID
+}
+
+func linkHealth(m *Map) string {
+	if m.LinkHealth == nil {
+		return "none"
+	}
+	return m.LinkHealth.Point + " (" + m.LinkHealth.Kind + ")"
 }
 
 // Point is one point's wire-relevant fields. Groups are flattened.
@@ -113,6 +136,12 @@ func Diff(sim, bridge *Map) []string {
 	add := func(format string, a ...any) { d = append(d, fmt.Sprintf(format, a...)) }
 	if sim.Device.Site != bridge.Device.Site || sim.Device.ID != bridge.Device.ID {
 		add("device: sim %s/%s, bridge %s/%s", sim.Device.Site, sim.Device.ID, bridge.Device.Site, bridge.Device.ID)
+	}
+	if sim.EndpointID() != bridge.EndpointID() {
+		add("device.endpoint.id: sim %s, bridge %s", sim.EndpointID(), bridge.EndpointID())
+	}
+	if linkHealth(sim) != linkHealth(bridge) {
+		add("link_health: sim %s, bridge %s", linkHealth(sim), linkHealth(bridge))
 	}
 	if unit(sim) != unit(bridge) {
 		add("device.unit_id: sim %d, bridge %d", unit(sim), unit(bridge))

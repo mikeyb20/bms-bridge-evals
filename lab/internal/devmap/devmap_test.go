@@ -37,3 +37,22 @@ func TestCheckRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkHealthMustNameAPointOfTheRightKind(t *testing.T) {
+	base := string(ahu.Map)
+	for _, c := range []struct{ lh, want string }{
+		{"link_health: {point: nope, kind: bit}", "unknown point"},
+		{"link_health: {point: sat, kind: bit}", "needs a bool point"},
+		{"link_health: {point: freeze_stat, kind: counter, timeout: 30s}", "needs a register point"},
+		{"link_health: {point: sat, kind: counter}", "needs timeout"},
+		{"link_health: {point: sat, kind: watchdog}", "not bit|counter"},
+	} {
+		_, err := Parse([]byte(strings.Replace(base, "points:", c.lh+"\npoints:", 1)), "m")
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want %q", c.lh, err, c.want)
+		}
+	}
+	if _, err := Parse([]byte(strings.Replace(base, "points:", "link_health: {point: freeze_stat, kind: bit}\npoints:", 1)), "m"); err != nil {
+		t.Errorf("valid link_health rejected: %v", err)
+	}
+}
