@@ -45,7 +45,6 @@ var Version = "dev"
 
 var components = []string{"ahu-sim", "elevator-sim", "faultbox", "webhook-tap", "faultctl"}
 
-
 func main() {
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "evalkit:", err)
