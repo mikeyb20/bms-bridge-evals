@@ -32,6 +32,10 @@ flowchart LR
 | `reset` | Gateway reboot, switch port bounce | Open connections get a TCP RST; new ones are reset on connect. Errors arrive at once |
 | `blackhole` | Cable pulled behind a switch, firewall silently dropping | Connections open but nothing ever answers. Only timeouts: the slower, harder case to detect |
 
+A route is named by its configured listen address (`:1502`), its bound address, `:<bound port>`, or its upstream (`ahu-sim:502`). faultctl uses `:<port>` taken from the device's published endpoint address.
+
+**Never-reachable devices (M-19).** `-start-mode :1504=reset` puts a route in a fault mode from the very first connection. That models a device listed in the site file that was never commissioned or is on a dead VLAN: the bridge must report it unreachable from boot, not just after it was once seen.
+
 On the way back from `blackhole` to `pass`, connections that were held are closed, because their byte stream is out of step (a real TCP stack would also give up on them).
 
 `GET /stats` per route (also `mode`, `reset_conns`, `blackholed_conns`): `conns_active`, `conns_max`, `conns_total`, `dial_failures`, `frames_by_fc`, `write_frames`, `malformed_conns`.
@@ -52,7 +56,7 @@ On the way back from `blackhole` to `pass`, connections that were held are close
 ## 5. Limits
 
 - Frame-aware only in the client → server direction.
-- One upstream per route; a route maps one listen port to one sim (a multi-unit gateway sim covers "many devices, one IP").
+- One upstream per route; a route maps one listen port to one sim. Many devices behind one IP is the [gateway sim](simulators.md), so a link drop takes every unit behind that port down together, as on site.
 - Counters are cumulative per process; scenarios start a fresh compose project, so they start at zero.
 
 ## 6. How we'd improve it
@@ -65,6 +69,7 @@ On the way back from `blackhole` to `pass`, connections that were held are close
 
 ```sh
 evalkit faultbox -route :1502=ahu-sim:502
+evalkit faultbox -route :1502=ahu-sim:502 -route :1504=ahu-sim:502 -start-mode :1504=reset
 curl localhost:8080/stats
 ```
 

@@ -5,6 +5,7 @@
 //	evalkit elevator-sim [same flags as ahu-sim; two cars, units 1 and 2]
 //	evalkit webhook-tap  [-listen :8080] [-proxy :8090] -upstream http://cmms-mock:8080 [-secret s]
 //	evalkit faultctl     [-listen :8080] [-sim http://ahu-sim:8080]... [-faultbox url] [-tap url]
+//	evalkit lint         [-map m.yaml]... [-timeline device=file]...  (default: every built-in)
 //	evalkit probe        -sim http://ahu-sim:8080 -modbus faultbox:1502 [-json]
 //	evalkit healthcheck  [-url http://127.0.0.1:8080/healthz]
 //
