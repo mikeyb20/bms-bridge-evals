@@ -4,7 +4,7 @@
 //	evalkit faultbox     [-listen :8080] -route :1502=ahu-sim:502 [-route ...] [-start-mode :1502=blackhole]
 //	evalkit elevator-sim [same flags as ahu-sim; two cars, units 1 and 2]
 //	evalkit webhook-tap  [-listen :8080] [-proxy :8090] -upstream http://cmms-mock:8080 [-secret s]
-//	evalkit faultctl     (placeholder until M-19)
+//	evalkit faultctl     [-listen :8080] [-sim http://ahu-sim:8080]... [-faultbox url] [-tap url]
 //	evalkit probe        -sim http://ahu-sim:8080 -modbus faultbox:1502 [-json]
 //	evalkit healthcheck  [-url http://127.0.0.1:8080/healthz]
 //
@@ -30,6 +30,7 @@ import (
 
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/devmap"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/faultbox"
+	"github.com/mikeyb20/bms-bridge-evals/lab/internal/faultctl"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/probe"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/sim"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/tap"
@@ -44,7 +45,6 @@ var Version = "dev"
 
 var components = []string{"ahu-sim", "elevator-sim", "faultbox", "webhook-tap", "faultctl"}
 
-var placeholders = map[string]bool{"faultctl": true}
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -74,10 +74,9 @@ func run(args []string) error {
 		return runFaultbox(rest)
 	case "webhook-tap":
 		return runTap(rest)
+	case "faultctl":
+		return runFaultctl(rest)
 	default:
-		if placeholders[name] {
-			return runPlaceholder(name, rest)
-		}
 		return usage()
 	}
 }
@@ -268,21 +267,23 @@ func runFaultbox(args []string) error {
 	return serveHTTP("faultbox", *listen, mux, box.Close)
 }
 
-func runPlaceholder(name string, args []string) error {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	listen := fs.String("listen", ":8080", "HTTP listen address for /healthz")
+// runFaultctl serves the public fault API (contracts/faultctl.openapi.yaml).
+func runFaultctl(args []string) error {
+	fs := flag.NewFlagSet("faultctl", flag.ContinueOnError)
+	listen := fs.String("listen", ":8080", "HTTP address")
+	var simURLs multiFlag
+	fs.Var(&simURLs, "sim", "sim HTTP base, repeatable (e.g. http://ahu-sim:8080)")
+	fb := fs.String("faultbox", "http://faultbox:8080", "faultbox HTTP base")
+	tp := fs.String("tap", "http://webhook-tap:8080", "webhook-tap admin HTTP base")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	return serveHTTP(name, *listen, placeholderMux(name), nil)
-}
-
-func placeholderMux(name string) *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]string{"component": name, "status": "ok", "version": Version, "mode": "placeholder"})
-	})
-	return mux
+	if len(simURLs) == 0 {
+		simURLs = multiFlag{"http://ahu-sim:8080", "http://elevator-sim:8080"}
+	}
+	c := faultctl.New(&faultctl.HTTPLab{Sims: simURLs, Faultbox: *fb, Tap: *tp, HTTP: &http.Client{Timeout: 10 * time.Second}})
+	log.Printf("faultctl: sims %v, faultbox %s, tap %s, faults %v", simURLs, *fb, *tp, c.Names())
+	return serveHTTP("faultctl", *listen, c.Handler(Version), nil)
 }
 
 func runProbe(args []string) error {

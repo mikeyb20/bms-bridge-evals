@@ -147,7 +147,7 @@ func (b *Box) SetMode(route string, m Mode) error {
 		return fmt.Errorf("unknown mode %q (pass|reset|blackhole)", m)
 	}
 	for _, rt := range b.routes {
-		if rt.r.Listen != route && rt.r.Upstream != route && rt.st.Listen != route {
+		if !rt.is(route) {
 			continue
 		}
 		rt.mu.Lock()
@@ -176,6 +176,21 @@ func (b *Box) SetMode(route string, m Mode) error {
 		return nil
 	}
 	return fmt.Errorf("no route %q", route)
+}
+
+// is reports whether name picks this route: its listen address as
+// configured (":1502") or as bound ("127.0.0.1:41234"), ":<bound port>",
+// or its upstream ("ahu-sim:502").
+func (rt *route) is(name string) bool {
+	if name == rt.r.Listen || name == rt.r.Upstream {
+		return true
+	}
+	bound := rt.ln.Addr().String()
+	if name == bound {
+		return true
+	}
+	_, port, err := net.SplitHostPort(bound)
+	return err == nil && name == ":"+port
 }
 
 func (rt *route) mode() Mode {

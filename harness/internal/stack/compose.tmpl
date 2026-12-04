@@ -14,7 +14,7 @@ services:
       retries: 30
   elevator-sim:
     image: {{.LabImage}}
-    command: ["elevator-sim", "-advertise", "faultbox:1503"{{if .ElevatorTimeline}}, "-timeline", "/scenario/{{.ElevatorTimeline}}"{{end}}]
+    command: ["elevator-sim", "-advertise", "faultbox:1503"{{if .ElevatorTimeline}}, "-timeline", "elevator-1=/scenario/{{.ElevatorTimeline}}"{{end}}]
     volumes: ["{{.ScenarioDir}}:/scenario:ro"]
     ports: ["127.0.0.1::8080"]
     healthcheck: *hc
@@ -34,6 +34,8 @@ services:
   webhook-tap:
     image: {{.LabImage}}
     command: ["webhook-tap", "-upstream", "http://cmms-mock:8080"]
+    environment:
+      TAP_WEBHOOK_SECRET: {{.Secret}}   # clock lens re-signs shifted timestamps (D-40)
     ports: ["127.0.0.1::8080"]
     healthcheck: *hc
   cmms-mock:
