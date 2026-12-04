@@ -1,0 +1,439 @@
+openapi: 3.1.0
+info:
+  title: bms-bridge status API
+  version: 0.1.0
+  license:
+    name: MIT
+    identifier: MIT
+  description: Read-only except /api/v1/shelves, which changes what the bridge reports and never the equipment. Served on localhost or behind a bearer token; shelves always need the token.
+security:
+- bearer: []
+- {}
+paths:
+  /healthz:
+    get:
+      responses:
+        '200':
+          description: Process up. Body says ok or degraded (dead letters, heartbeat failures) so compose never restart-loops
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - status
+                properties:
+                  status:
+                    enum:
+                    - ok
+                    - degraded
+                  reasons:
+                    type: array
+                    items:
+                      type: string
+  /status:
+    get:
+      summary: Site and device summaries (no point lists)
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - bridge_id
+                - boot_id
+                - config_hash
+                - sites
+                - notify
+                - clock
+                properties:
+                  bridge_id:
+                    type: string
+                  boot_id:
+                    type: string
+                    format: uuid
+                  config_hash:
+                    type: string
+                  sites:
+                    type: array
+                    items:
+                      type: object
+                      required:
+                      - site
+                      - devices
+                      properties:
+                        site:
+                          type: string
+                        devices:
+                          type: array
+                          items:
+                            $ref: '#/components/schemas/DeviceSummary'
+                  notify:
+                    $ref: '#/components/schemas/Notify'
+                  clock:
+                    type: object
+                    properties:
+                      offset_s:
+                        type:
+                        - number
+                        - 'null'
+                      state:
+                        enum:
+                        - ok
+                        - warning
+                        - skew
+                        - unknown
+                  shelves:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Shelf'
+  /status/devices/{id}:
+    get:
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          description: site/device
+      - name: page_token
+        in: query
+        schema:
+          type: string
+      - name: page_size
+        in: query
+        schema:
+          type: integer
+          maximum: 500
+          default: 200
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - device
+                - points
+                properties:
+                  device:
+                    $ref: '#/components/schemas/DeviceSummary'
+                  points:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Point'
+                  alarms:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Alarm'
+                  next_page_token:
+                    type:
+                    - string
+                    - 'null'
+        '404':
+          description: Unknown device
+  /debug/raw:
+    get:
+      summary: Raw registers behind a point (decode-vector eval). Refuses remote calls without a token.
+      security:
+      - bearer: []
+      parameters:
+      - name: point
+        in: query
+        required: true
+        schema:
+          type: string
+          description: site/device/point
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - point
+                - table
+                - address
+                - registers
+                - decoded
+                properties:
+                  point:
+                    type: string
+                  table:
+                    enum:
+                    - coil
+                    - discrete
+                    - holding
+                    - input
+                  address:
+                    type: integer
+                  registers:
+                    type: array
+                    items:
+                      type: integer
+                      minimum: 0
+                      maximum: 65535
+                  decoded: {}
+        '401':
+          description: Missing token on a non-local request
+  /metrics:
+    get:
+      summary: 'Prometheus text format. Labels: site and device only, never point.'
+      responses:
+        '200':
+          description: OK
+  /api/v1/shelves:
+    get:
+      security:
+      - bearer: []
+      responses:
+        '200':
+          description: Active shelves
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Shelf'
+    post:
+      security:
+      - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - site
+              - device
+              - reason
+              - by
+              - duration
+              properties:
+                site:
+                  type: string
+                device:
+                  type: string
+                reason:
+                  type: string
+                  minLength: 3
+                by:
+                  type: string
+                  minLength: 1
+                duration:
+                  type: string
+                  pattern: ^[0-9]+(m|h)$
+      responses:
+        '201':
+          description: Shelved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shelf'
+        '400':
+          description: Missing field or duration over max_shelve
+        '401':
+          description: No token
+        '404':
+          description: Unknown device
+  /api/v1/shelves/{id}:
+    delete:
+      security:
+      - bearer: []
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      responses:
+        '204':
+          description: Unshelved
+        '401':
+          description: No token
+        '404':
+          description: No such shelf
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    Quality:
+      enum:
+      - good
+      - comm_fail
+      - decode_suspect
+      - stale
+      - bad
+      - out_of_service
+    DeviceSummary:
+      type: object
+      required:
+      - id
+      - family
+      - access_tier
+      - link
+      - quality
+      - active_alarms
+      properties:
+        id:
+          type: string
+          description: site/device
+        family:
+          enum:
+          - elevator
+          - ahu
+        access_tier:
+          enum:
+          - gateway
+          - diagnostic
+        link:
+          enum:
+          - up
+          - down
+          - connecting
+          - downstream_down
+        last_good_read:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        quality:
+          $ref: '#/components/schemas/Quality'
+        mode:
+          type:
+          - string
+          - 'null'
+          description: Elevator mode or AHU occ_mode as text
+        active_alarms:
+          type: integer
+        suppressed_alarms:
+          type: integer
+        poll_overruns:
+          type: integer
+        endpoint_id:
+          type: string
+        timezone:
+          type: string
+        shelved_until:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    Point:
+      type: object
+      required:
+      - id
+      - value
+      - quality
+      - updated_at
+      properties:
+        id:
+          type: string
+        value: {}
+        text:
+          type:
+          - string
+          - 'null'
+          description: 'Enum state name from states:'
+        units:
+          type:
+          - string
+          - 'null'
+        quality:
+          $ref: '#/components/schemas/Quality'
+        subsystem:
+          type:
+          - string
+          - 'null'
+        updated_at:
+          type: string
+          format: date-time
+    Alarm:
+      type: object
+      required:
+      - alarm_type
+      - point
+      - state
+      - priority
+      properties:
+        alarm_type:
+          type: string
+        point:
+          type: string
+        state:
+          enum:
+          - pending
+          - active
+          - clearing
+          - suppressed
+        priority:
+          enum:
+          - critical
+          - high
+          - low
+        chattering:
+          type: boolean
+        suppressed_by:
+          type:
+          - string
+          - 'null'
+        since:
+          type: string
+          format: date-time
+        work_order_id:
+          type:
+          - integer
+          - 'null'
+    Notify:
+      type: object
+      required:
+      - queue_depth
+      - dead_letters
+      properties:
+        queue_depth:
+          type: integer
+        dead_letters:
+          type: integer
+        last_heartbeat_at:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        last_heartbeat_ok:
+          type:
+          - boolean
+          - 'null'
+    Shelf:
+      type: object
+      required:
+      - id
+      - site
+      - device
+      - reason
+      - by
+      - until
+      properties:
+        id:
+          type: string
+        site:
+          type: string
+        device:
+          type: string
+        reason:
+          type: string
+        by:
+          type: string
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        held_alarms:
+          type: integer

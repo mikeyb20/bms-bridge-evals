@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/mikeyb20/bms-bridge-evals/contracts/webhook-event.schema.json",
+  "title": "bms-bridge alarm event",
+  "description": "Body of POST /api/v1/alarm-events. Headers: Idempotency-Key (equals idempotency_key), X-Timestamp (RFC 3339 UTC), X-Signature (hex HMAC-SHA256 over X-Timestamp + '.' + raw body). Receivers reject requests older than 5 minutes.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "idempotency_key",
+    "boot_id",
+    "seq",
+    "site",
+    "device",
+    "point",
+    "alarm_type",
+    "state",
+    "priority",
+    "quality",
+    "occurred_at",
+    "bridge_id"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "New per event, same across retries"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "hex sha256 over boot_id, site, device, point, alarm_type, occurrence, state"
+    },
+    "boot_id": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Random per bridge start"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Per alarm key, increases by 1 per event"
+    },
+    "site": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "device": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "point": {
+      "type": "string",
+      "pattern": "^(_device|_link|_bridge|[a-z0-9_]+)$",
+      "description": "_link = endpoint-level comm loss (device = endpoint id), _device = device-level, _bridge = bridge-level"
+    },
+    "asset_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "location": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "alarm_type": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "problem_code": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Per rule, e.g. ENTRAP, DOOR, SHUTDN"
+    },
+    "state": {
+      "enum": [
+        "active",
+        "cleared"
+      ]
+    },
+    "priority": {
+      "enum": [
+        "critical",
+        "high",
+        "low"
+      ]
+    },
+    "work_order": {
+      "type": "boolean",
+      "default": true,
+      "description": "false = event only: stored in the CMMS events table, never opens a WO (fire service, emergency power, shelve, clock_skew)"
+    },
+    "value": {
+      "description": "Decoded value at the transition; any JSON scalar or null"
+    },
+    "units": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "quality": {
+      "enum": [
+        "good",
+        "comm_fail",
+        "decode_suspect",
+        "stale",
+        "bad",
+        "out_of_service"
+      ]
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "bridge_id": {
+      "type": "string"
+    },
+    "affected_devices": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "_link comm_loss only: devices behind the endpoint"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "e.g. downstream_link, resync, never_reachable"
+    }
+  }
+}
