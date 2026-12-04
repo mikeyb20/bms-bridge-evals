@@ -19,6 +19,7 @@ func TestContractsPresent(t *testing.T) {
 		"device-map.schema.json",
 		"faultctl.openapi.yaml",
 		"webhook-event.schema.json",
+		"bridge-config.schema.json",
 	}
 	for _, name := range want {
 		p := filepath.Join("..", "contracts", name)

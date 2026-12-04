@@ -101,10 +101,12 @@
           "additionalProperties": false
         },
         "raw_min": {
-          "type": "number"
+          "type": "number",
+          "description": "Linear scaling from raw to engineering units: raw_min maps to range.min, raw_max to range.max. Cannot be combined with scale/offset (D-41)"
         },
         "raw_max": {
-          "type": "number"
+          "type": "number",
+          "description": "See raw_min"
         },
         "states": {
           "type": "object",
@@ -124,8 +126,49 @@
           "items": {
             "type": "string"
           }
+        },
+        "raw_tolerance_pct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.5,
+          "description": "How far past raw_min/raw_max (as % of raw span) a value may go before quality becomes bad. Default [ASSUMED], in the spirit of NAMUR NE43 for 4-20 mA [VERIFY]"
         }
-      }
+      },
+      "dependentRequired": {
+        "raw_min": [
+          "raw_max",
+          "range"
+        ],
+        "raw_max": [
+          "raw_min",
+          "range"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "raw_min"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "scale"
+                  ]
+                },
+                {
+                  "required": [
+                    "offset"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
     },
     "group": {
       "type": "object",
@@ -300,7 +343,27 @@
         ],
         "properties": {
           "id": {
-            "$ref": "#/$defs/id"
+            "allOf": [
+              {
+                "$ref": "#/$defs/id"
+              },
+              {
+                "not": {
+                  "enum": [
+                    "comm_loss",
+                    "data_quality",
+                    "chattering",
+                    "monitoring_offline",
+                    "clock_skew",
+                    "shelve",
+                    "unshelve",
+                    "reconcile",
+                    "notify_rejected"
+                  ]
+                }
+              }
+            ],
+            "description": "Becomes alarm_type on the wire. Reserved built-in type names are not allowed (D-37)."
           },
           "kind": {
             "enum": [
@@ -328,7 +391,22 @@
             "description": "condition kind only"
           },
           "expect": {
-            "type": "string"
+            "description": "state: bool point \u2192 true/false (after invert); enum point \u2192 one state word or a list (match any). mismatch: 'equal' only in v1.",
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              }
+            ]
           },
           "on_delay": {
             "$ref": "#/$defs/duration"
@@ -362,8 +440,219 @@
           "shelvable": {
             "type": "boolean",
             "default": true
+          },
+          "op": {
+            "enum": [
+              ">",
+              ">=",
+              "<",
+              "<="
+            ],
+            "description": "threshold"
+          },
+          "value": {
+            "type": "number",
+            "description": "threshold"
+          },
+          "limit": {
+            "type": "number",
+            "description": "deviation: max abs difference; rate: max count in window"
+          },
+          "min": {
+            "type": "number",
+            "description": "range"
+          },
+          "max": {
+            "type": "number",
+            "description": "range"
+          },
+          "count": {
+            "enum": [
+              "increments",
+              "decrements",
+              "transitions"
+            ],
+            "description": "rate: what is counted"
+          },
+          "window": {
+            "$ref": "#/$defs/duration",
+            "description": "rate"
+          },
+          "startup_delay": {
+            "$ref": "#/$defs/duration",
+            "description": "deviation: ignore after the related equipment starts"
+          },
+          "unchanged_for": {
+            "$ref": "#/$defs/duration",
+            "description": "stale (v2)"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "state"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "point",
+                "expect"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "mismatch"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "points",
+                "expect"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "threshold"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "point",
+                "op",
+                "value"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "deviation"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "points",
+                "limit"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "range"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "point",
+                "min",
+                "max"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "rate"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "point",
+                "count",
+                "limit",
+                "window"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "stale"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "point",
+                "unchanged_for"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "condition"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "expr"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "mismatch"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "expect": {
+                  "const": "equal"
+                },
+                "points": {
+                  "required": [
+                    "cmd",
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "deviation"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "points": {
+                  "required": [
+                    "value",
+                    "setpoint"
+                  ]
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "link_health": {
