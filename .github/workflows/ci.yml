@@ -124,3 +124,21 @@ jobs:
           python3 -c "import json; rs=json.load(open('stats.json'))['routes']; assert len(rs)==2 and all(r['write_frames']==0 and sum(r['frames_by_fc'].values())>=6 for r in rs), rs; print('ok')"
       - if: always()
         run: for c in ahu-sim faultbox elevator-sim webhook-tap faultctl; do echo "== $c"; docker logs "$c" || true; done
+
+  # Runs the harness against one pinned bridge build, so a harness change is
+  # proven on real images before it reaches main. The pin moves only by a
+  # deliberate commit (never :main), so a new bridge bug can't turn evals CI
+  # red. Scenarios listed are the ones the pinned build can pass in principle:
+  # before the bridge's M-08 there are no webhooks, so link-drop and
+  # event-only wait.
+  pinned-bridge:
+    name: harness vs pinned bridge
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/run-evals.yml
+    with:
+      evals_ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      bridge_image: ghcr.io/mikeyb20/bms-bridge/bridge:sha-7aea497d01bc
+      cmms_image: ghcr.io/mikeyb20/bms-bridge/cmms-mock:sha-7aea497d01bc
+      scenarios: preflight,no-write
