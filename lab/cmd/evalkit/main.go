@@ -18,6 +18,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -31,6 +32,7 @@ import (
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/devmap"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/faultbox"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/faultctl"
+	"github.com/mikeyb20/bms-bridge-evals/lab/internal/lint"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/probe"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/sim"
 	"github.com/mikeyb20/bms-bridge-evals/lab/internal/tap"
@@ -53,7 +55,7 @@ func main() {
 }
 
 func usage() error {
-	return fmt.Errorf("usage: evalkit <%s|probe|healthcheck> [flags]", strings.Join(components, "|"))
+	return fmt.Errorf("usage: evalkit <%s|probe|lint|healthcheck> [flags]", strings.Join(components, "|"))
 }
 
 func run(args []string) error {
@@ -75,6 +77,8 @@ func run(args []string) error {
 		return runTap(rest)
 	case "faultctl":
 		return runFaultctl(rest)
+	case "lint":
+		return runLint(rest, os.Stdout)
 	default:
 		return usage()
 	}
@@ -175,6 +179,11 @@ func runSim(name string, builtin []sims.Device, args []string) error {
 		}
 		tl, err := timeline.Parse(d.tl, d.tn, sim.PointKinds(d.m))
 		if err != nil {
+			return err
+		}
+		// A sim never plays an impossible timeline: an eval run on one
+		// would judge the bridge on a situation that cannot happen.
+		if err := lint.Timeline(d.m, tl, d.tn); err != nil {
 			return err
 		}
 		s, err := sim.New(d.m, tl, clock)
@@ -372,4 +381,78 @@ func runTap(args []string) error {
 		}
 	}()
 	return serveHTTP("webhook-tap", *listen, t.AdminHandler(Version), func() { ps.Close() })
+}
+
+// runLint is scenario-lint: it checks timelines against the device maps
+// before a run. With no flags it lints every built-in device. -map and
+// -timeline work as for the sims: -timeline device=file, -map adds maps
+// (a timeline's device is looked up in -map first, then the built-ins).
+func runLint(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("lint", flag.ContinueOnError)
+	var mapFiles, tlFiles multiFlag
+	fs.Var(&mapFiles, "map", "device map YAML, repeatable (adds to the built-ins)")
+	fs.Var(&tlFiles, "timeline", "device=file to lint, repeatable (default: every built-in timeline)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	maps := map[string]*devmap.Map{}
+	type job struct {
+		dev, name string
+		tl        []byte
+	}
+	var jobs []job
+	for _, set := range []struct {
+		name string
+		devs []sims.Device
+	}{{"ahu-sim", ahu.Devices}, {"elevator-sim", elevator.Devices}} {
+		for i, d := range set.devs {
+			m, err := devmap.Parse(d.Map, fmt.Sprintf("%s built-in map %d", set.name, i+1))
+			if err != nil {
+				return err
+			}
+			maps[m.Device.ID] = m
+			if len(tlFiles) == 0 {
+				jobs = append(jobs, job{m.Device.ID, set.name + " built-in timeline for " + m.Device.ID, d.Timeline})
+			}
+		}
+	}
+	for _, f := range mapFiles {
+		m, err := devmap.Load(f)
+		if err != nil {
+			return err
+		}
+		maps[m.Device.ID] = m
+	}
+	for _, f := range tlFiles {
+		id, file, ok := strings.Cut(f, "=")
+		if !ok {
+			return fmt.Errorf("-timeline %s: want device=file", f)
+		}
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		jobs = append(jobs, job{id, file, b})
+	}
+	failed := 0
+	for _, j := range jobs {
+		m := maps[j.dev]
+		if m == nil {
+			return fmt.Errorf("%s: no map for device %q", j.name, j.dev)
+		}
+		tl, err := timeline.Parse(j.tl, j.name, sim.PointKinds(m))
+		if err != nil {
+			return err
+		}
+		if err := lint.Timeline(m, tl, j.name); err != nil {
+			fmt.Fprintln(out, err)
+			failed++
+			continue
+		}
+		fmt.Fprintf(out, "ok %s (%s)\n", j.name, j.dev)
+	}
+	if failed > 0 {
+		return fmt.Errorf("scenario-lint: %d of %d timeline(s) impossible", failed, len(jobs))
+	}
+	return nil
 }

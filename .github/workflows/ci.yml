@@ -151,6 +151,18 @@ jobs:
           curl -fsS localhost:18083/stats | python3 -c "import json,sys; assert json.load(sys.stdin)['rules']==[]"
           echo "alarm_storm ok"
           test "$(curl -fsS localhost:18085/faults)" = "[]"
+      - name: scenario-lint passes built-ins and rejects the seeded impossible timelines (M-19)
+        run: |
+          set -euo pipefail
+          docker run --rm evalkit:ci lint
+          for f in lab/internal/lint/testdata/impossible/*.yaml; do
+            dev=$(sed -n 's/^# lint-map: //p' "$f"); want=$(sed -n 's/^# want: //p' "$f")
+            if out=$(docker run --rm -v "$PWD/$f:/t.yaml:ro" evalkit:ci lint -timeline "$dev=/t.yaml" 2>&1); then
+              echo "$f passed lint"; exit 1
+            fi
+            grep -q "$want" <<<"$out" || { echo "$f: want $want, got: $out"; exit 1; }
+            echo "rejected $f ($want)"
+          done
       - if: always()
         run: for c in ahu-sim faultbox elevator-sim webhook-tap faultctl; do echo "== $c"; docker logs "$c" || true; done
 

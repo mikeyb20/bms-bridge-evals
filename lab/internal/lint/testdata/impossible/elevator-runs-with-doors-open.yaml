@@ -1,0 +1,23 @@
+# lint-map: elevator-1
+# want: running-doors-not-closed
+# Seeded impossible timeline: the car leaves G with its doors still open.
+seed: 1
+initial:
+  car_position: 1
+  direction: 0
+  door_state: 2
+  mode: 0
+  fire_recall: 0
+  fault_code: 0
+  run_hours: 18234
+  starts: 412007
+  door_cycles: 845113
+  door_reopens: 20311
+  running: false
+  in_door_zone: true
+  fire_hat_flashing: false
+  alarm_button: false
+  gw_ctrl_comm_ok: true
+events:
+  - at: 10s
+    set: {running: true, direction: 1, starts: 412008}

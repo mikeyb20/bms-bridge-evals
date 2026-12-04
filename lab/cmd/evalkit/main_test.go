@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -39,5 +40,20 @@ func TestFaultboxStartModeRejectsBadSpecs(t *testing.T) {
 		if err := runFaultbox(args); err == nil {
 			t.Errorf("%v: want error", args)
 		}
+	}
+}
+
+func TestLintCommand(t *testing.T) {
+	var out strings.Builder
+	if err := runLint(nil, &out); err != nil {
+		t.Fatalf("built-in timelines failed lint: %v\n%s", err, out.String())
+	}
+	if got := strings.Count(out.String(), "ok "); got != 3 {
+		t.Errorf("want 3 built-in devices linted, got %d:\n%s", got, out.String())
+	}
+	out.Reset()
+	err := runLint([]string{"-timeline", "elevator-1=../../internal/lint/testdata/impossible/elevator-runs-with-doors-open.yaml"}, &out)
+	if err == nil || !strings.Contains(out.String(), "running-doors-not-closed") {
+		t.Fatalf("seeded impossible timeline passed: err=%v\n%s", err, out.String())
 	}
 }

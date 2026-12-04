@@ -177,6 +177,18 @@ func Parse(b []byte, name string, points map[string]bool) (*Timeline, error) {
 	return &Timeline{f: f, kinds: points, events: evs}, nil
 }
 
+// ChangeTimes returns 0 and every distinct event time, sorted: the moments
+// the scripted (noise-free) state can change.
+func (t *Timeline) ChangeTimes() []time.Duration {
+	out := []time.Duration{0}
+	for _, e := range t.events {
+		if e.At.Duration != out[len(out)-1] {
+			out = append(out, e.At.Duration)
+		}
+	}
+	return out
+}
+
 // Seed returns the timeline's seed.
 func (t *Timeline) Seed() int64 { return t.f.Seed }
 
