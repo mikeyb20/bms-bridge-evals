@@ -67,7 +67,7 @@ jobs:
         run: python3 scripts/check_sim_maps.py
 
   image:
-    name: lab image, sim chains through faultbox, webhook-tap
+    name: lab image smoke (sims, faultbox, webhook-tap)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
