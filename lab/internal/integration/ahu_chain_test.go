@@ -53,9 +53,11 @@ type rig struct {
 	mbAddr  string
 }
 
-func start(t *testing.T, tlSrc string) *rig {
+func start(t *testing.T, tlSrc string) *rig { return startMap(t, ahu.Map, tlSrc) }
+
+func startMap(t *testing.T, mapSrc []byte, tlSrc string) *rig {
 	t.Helper()
-	m, err := devmap.Parse(ahu.Map, "ahu map")
+	m, err := devmap.Parse(mapSrc, "map")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,4 +233,13 @@ func TestProbeCatchesWordOrderDisagreement(t *testing.T) {
 	if !bad["sat"] || !bad["sat_sp"] || bad["freeze_stat"] {
 		t.Errorf("expected only 32-bit points to fail, got %v", bad)
 	}
+}
+
+func probePoints(t *testing.T, r *rig) ([]probe.Result, error) {
+	t.Helper()
+	rep, err := probe.Run(r.http.URL, r.mbAddr, 2*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return rep.Results, nil
 }

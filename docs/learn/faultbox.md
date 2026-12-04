@@ -2,7 +2,7 @@
 
 ## 1. What it is
 
-faultbox is a TCP proxy that sits on the network path between the bridge and every simulated device. The bridge's config points at `faultbox:1502`, not at the sim. In M-03 it passes everything through unchanged; later it injects the faults that happen on real sites at this layer: a link that resets, a link that silently swallows packets (blackhole), a gateway that swaps word order.
+faultbox is a TCP proxy that sits on the network path between the bridge and every simulated device. The bridge's config points at `faultbox:1502`, not at the sim. It passes everything through unchanged until told otherwise. Since M-09 it can drop a link two ways (below); later it injects more of the faults that happen on real sites at this layer: a link that resets, a link that silently swallows packets (blackhole), a gateway that swaps word order.
 
 Even as a pass-through it is a **witness**: it reads every Modbus frame the bridge sends and counts it by function code, and it tracks how many connections are open at once.
 
@@ -24,7 +24,17 @@ flowchart LR
 | Malformed header | Counted (`malformed_conns`), then the rest of the connection is copied raw. faultbox never "fixes" what a broken client sends. |
 | Upstream down | Client connection closed, `dial_failures` counted. |
 
-`GET /stats` per route: `conns_active`, `conns_max`, `conns_total`, `dial_failures`, `frames_by_fc`, `write_frames`, `malformed_conns`.
+**Link modes (M-09)**, set through the internal `POST /control/link {"route": ":1502", "mode": ...}` that faultctl drives:
+
+| Mode | Real-world equivalent | What the bridge sees |
+| --- | --- | --- |
+| `pass` | Healthy network | Normal replies |
+| `reset` | Gateway reboot, switch port bounce | Open connections get a TCP RST; new ones are reset on connect. Errors arrive at once |
+| `blackhole` | Cable pulled behind a switch, firewall silently dropping | Connections open but nothing ever answers. Only timeouts: the slower, harder case to detect |
+
+On the way back from `blackhole` to `pass`, connections that were held are closed, because their byte stream is out of step (a real TCP stack would also give up on them).
+
+`GET /stats` per route (also `mode`, `reset_conns`, `blackholed_conns`): `conns_active`, `conns_max`, `conns_total`, `dial_failures`, `frames_by_fc`, `write_frames`, `malformed_conns`.
 
 **Why it counts writes the bridge should never send.** The bridge is read-only by construction (no write function codes compiled in). AC-01 says faultbox sees 0 frames with FC 05, 06, 15 or 16 across a whole eval run. faultbox also counts FC 22 (mask write) and 23 (read/write multiple) as writes, since both change device state; that's stricter than the AC on purpose.
 
