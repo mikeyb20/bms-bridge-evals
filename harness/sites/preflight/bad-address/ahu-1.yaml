@@ -1,0 +1,66 @@
+# Eval site file for site-001/ahu-1: what the BRIDGE loads in the eval
+# stack. Points must match lab/sims/ahu/map.yaml exactly (AC-07; checked by
+# harness unit tests and again at runtime against the sim's /map).
+# Timers are compressed for evals (design/13 R15): poll 1s, delays seconds.
+schema_version: 2
+device:
+  id: ahu-1
+  site: site-001
+  asset_id: AHU-01
+  location: "Penthouse mech room"
+  family: ahu
+  driver: modbus-tcp
+  endpoint: {id: ahu-1, address: "faultbox:1502", max_conns: 1, min_request_gap: 20ms, timeout: 1s}
+  unit_id: 2
+  poll: {interval: 1s, max_gap: 8}
+  encoding: {byte_order: big, word_order: big}
+  timezone: America/Toronto
+points:
+  - id: sat
+    name: Supply Air Temp
+    source: {table: input, address: 100, type: float32}
+    units: degC
+    range: {min: -40, max: 80}
+    tags: [supply, air, temp, sensor]
+  - id: sat_sp
+    name: Supply Air Temp Setpoint
+    source: {table: holding, address: 100, type: float32}
+    units: degC
+    tags: [supply, air, temp, sp]
+  - id: fan_cmd
+    name: Supply Fan Command
+    source: {table: coil, address: 0, type: bool}
+    tags: [supply, fan, cmd]
+  - id: fan_status
+    name: Supply Fan Status (CT/DP proof)
+    source: {table: discrete, address: 0, type: bool}
+    tags: [supply, fan, status]
+  - id: filter_dp
+    name: Filter Differential Pressure
+    source: {table: input, address: 70000, type: int16}
+    scale: 0.1
+    offset: 0
+    units: Pa
+    tags: [filter, pressure, sensor]
+  - id: freeze_stat
+    name: Freeze Stat (NC, manual reset)
+    source: {table: discrete, address: 3, type: bool}
+    invert: true
+    tags: [freeze, safety]
+alarms:
+  - id: freeze_stat_trip
+    kind: state
+    point: freeze_stat
+    expect: "true"
+    on_delay: 2s
+    priority: critical
+    problem_code: FREEZE
+    work_order: true
+  - id: fan_fail
+    kind: mismatch
+    points: {cmd: fan_cmd, status: fan_status}
+    expect: equal
+    on_delay: 3s
+    priority: high
+    work_order: true
+    suppressed_by: [freeze_stat_trip]
