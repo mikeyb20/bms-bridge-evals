@@ -10,7 +10,7 @@ device:
   location: "Penthouse mech room"
   family: ahu
   driver: modbus-tcp
-  endpoint: {id: ahu-1, address: "faultbox:1502", max_conns: 1, min_request_gap: 20ms, timeout: 1s}
+  endpoint: {id: ahu-1, address: "faultbox:1503", max_conns: 1, min_request_gap: 20ms, timeout: 1s}
   unit_id: 2
   poll: {interval: 1s, max_gap: 8}
   encoding: {byte_order: big, word_order: big}

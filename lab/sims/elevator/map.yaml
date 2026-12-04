@@ -11,11 +11,15 @@ device:
   family: elevator
   access_tier: gateway
   driver: modbus-tcp
-  endpoint: {id: elevator-1, address: "faultbox:1503", max_conns: 1, min_request_gap: 20ms, timeout: 1s}
+  endpoint: {id: elevator-gw, address: "faultbox:1503", max_conns: 1, min_request_gap: 20ms, timeout: 1s}
   unit_id: 1
   poll: {interval: 2s, max_gap: 8}
   encoding: {byte_order: big, word_order: little}   # CDAB
   timezone: America/Toronto
+# The gateway's own "controller comm OK" bit (design/15 S3). Car 2 behind
+# the same gateway uses the other kind, a heartbeat counter, so the sims
+# expose both.
+link_health: {point: gw_ctrl_comm_ok, kind: bit}
 points:
   - id: car_position
     name: Car Position
@@ -65,3 +69,6 @@ points:
   - id: alarm_button
     name: In-car Alarm / Emergency Phone
     source: {table: discrete, address: 3, type: bool}
+  - id: gw_ctrl_comm_ok
+    name: Gateway to Controller Comm OK
+    source: {table: discrete, address: 4, type: bool}

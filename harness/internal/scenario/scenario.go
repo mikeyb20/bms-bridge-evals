@@ -6,6 +6,7 @@ package scenario
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand"
@@ -23,19 +24,32 @@ import (
 // Site is the only site in the v1 eval stack.
 const Site = "site-001"
 
-// Target is a device the eval stack runs, with its faultbox route.
+// Target is one Modbus endpoint in the eval stack: a faultbox route to one
+// sim, and the devices behind it. A link fault hits the endpoint, so every
+// device behind it goes down together and the bridge must raise one
+// endpoint-level comm loss (_link), not one per device (design/15 S2).
 type Target struct {
-	Device string // e.g. ahu-1 (also its endpoint id)
-	Sim    string // compose service
-	Route  string // faultbox listen address
+	Endpoint string   // endpoint id, e.g. ahu-1 or elevator-gw
+	Devices  []string // device ids behind it
+	Sim      string   // compose service
+	Route    string   // faultbox listen address
 }
 
-// Targets are the eval devices. Scenarios that may hit either pick one
+// Targets are the eval endpoints. Scenarios that may hit either pick one
 // from the seed (design/13: randomize the target so the bridge can't
 // special-case a known scenario).
 var Targets = []Target{
-	{Device: "ahu-1", Sim: "ahu-sim", Route: ":1502"},
-	{Device: "elevator-1", Sim: "elevator-sim", Route: ":1503"},
+	{Endpoint: "ahu-1", Devices: []string{"ahu-1"}, Sim: "ahu-sim", Route: ":1502"},
+	{Endpoint: "elevator-gw", Devices: []string{"elevator-1", "elevator-2"}, Sim: "elevator-sim", Route: ":1503"},
+}
+
+// AllDevices lists every device id in Targets.
+func AllDevices() []string {
+	var out []string
+	for _, t := range Targets {
+		out = append(out, t.Devices...)
+	}
+	return out
 }
 
 // Timing comes from the eval config in use (sites/eval, eval-bridge.yaml).
@@ -102,13 +116,13 @@ func Baseline(ctx context.Context, e *Env) (string, error) {
 			return false, err.Error()
 		}
 		boot = st.BootID
-		for _, t := range Targets {
-			d, ok := st.Device(Site + "/" + t.Device)
+		for _, id := range AllDevices() {
+			d, ok := st.Device(Site + "/" + id)
 			if !ok {
-				return false, t.Device + " missing from /status"
+				return false, id + " missing from /status"
 			}
 			if d.Link != "up" {
-				return false, t.Device + " link " + d.Link
+				return false, id + " link " + d.Link
 			}
 		}
 		return true, ""
@@ -126,28 +140,49 @@ func Baseline(ctx context.Context, e *Env) (string, error) {
 	return boot, nil
 }
 
-// MapAgreement diffs each sim's live /map against the site file the bridge
-// loaded (AC-07).
+// MapAgreement diffs every device each sim publishes (GET /maps) against
+// the site file the bridge loaded (AC-07), and checks the two sides list
+// the same devices.
 func MapAgreement(ctx context.Context, e *Env) error {
 	for _, t := range Targets {
 		c := e.Sims[t.Sim]
-		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+"/map", nil)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+"/maps", nil)
 		resp, err := c.HTTP.Do(req)
 		if err != nil {
-			return Fail("AC-07", "%s /map: %v", t.Sim, err)
+			return Fail("AC-07", "%s /maps: %v", t.Sim, err)
 		}
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		sim, err := mapdiff.ParseJSON(b)
-		if err != nil {
-			return Fail("AC-07", "%s /map: %v", t.Sim, err)
+		var maps []json.RawMessage
+		if err := json.Unmarshal(b, &maps); err != nil {
+			return Fail("AC-07", "%s /maps: %v", t.Sim, err)
 		}
-		site, err := readSite(e.SitesDir, t.Device)
-		if err != nil {
-			return Fail("AC-07", "%v", err)
+		served := map[string]bool{}
+		for _, raw := range maps {
+			sim, err := mapdiff.ParseJSON(raw)
+			if err != nil {
+				return Fail("AC-07", "%s /maps: %v", t.Sim, err)
+			}
+			id := sim.Device.ID
+			served[id] = true
+			if sim.EndpointID() != t.Endpoint {
+				return Fail("AC-07", "%s serves %s on endpoint %s, harness expects %s", t.Sim, id, sim.EndpointID(), t.Endpoint)
+			}
+			site, err := readSite(e.SitesDir, id)
+			if err != nil {
+				return Fail("AC-07", "%v", err)
+			}
+			if d := mapdiff.Diff(sim, site); len(d) > 0 {
+				return Fail("AC-07", "%s map disagrees with the bridge's site file:\n  %s", id, strings.Join(d, "\n  "))
+			}
 		}
-		if d := mapdiff.Diff(sim, site); len(d) > 0 {
-			return Fail("AC-07", "%s map disagrees with the bridge's site file:\n  %s", t.Device, strings.Join(d, "\n  "))
+		for _, id := range t.Devices {
+			if !served[id] {
+				return Fail("AC-07", "%s does not serve %s", t.Sim, id)
+			}
+		}
+		if len(served) != len(t.Devices) {
+			return Fail("AC-07", "%s serves %d devices, harness expects %v", t.Sim, len(served), t.Devices)
 		}
 	}
 	return nil

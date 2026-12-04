@@ -14,6 +14,8 @@
 //	  freeze_stat: false
 //	noise:              # +/- amplitude in engineering units, analog points only
 //	  sat: 0.2
+//	counters:           # numeric points that count up once per tick
+//	  ctrl_heartbeat: {step: 1, wrap: 65536}
 //	events:
 //	  - at: 30s
 //	    set: {freeze_stat: true}
@@ -34,11 +36,21 @@ import (
 
 // File is the on-disk timeline.
 type File struct {
-	Seed    int64              `yaml:"seed" json:"seed"`
-	Tick    Duration           `yaml:"tick,omitempty" json:"tick,omitempty"`
-	Initial map[string]any     `yaml:"initial" json:"initial"`
-	Noise   map[string]float64 `yaml:"noise,omitempty" json:"noise,omitempty"`
-	Events  []Event            `yaml:"events,omitempty" json:"events,omitempty"`
+	Seed     int64              `yaml:"seed" json:"seed"`
+	Tick     Duration           `yaml:"tick,omitempty" json:"tick,omitempty"`
+	Initial  map[string]any     `yaml:"initial" json:"initial"`
+	Noise    map[string]float64 `yaml:"noise,omitempty" json:"noise,omitempty"`
+	Counters map[string]Counter `yaml:"counters,omitempty" json:"counters,omitempty"`
+	Events   []Event            `yaml:"events,omitempty" json:"events,omitempty"`
+}
+
+// Counter makes a numeric point count: value = (base + step*tick) mod wrap,
+// where base is the point's scripted value (initial or last event). It
+// models a controller heartbeat register (design/15 S3, link_health kind
+// counter). wrap 0 means no wrap.
+type Counter struct {
+	Step float64 `yaml:"step" json:"step"`
+	Wrap float64 `yaml:"wrap,omitempty" json:"wrap,omitempty"`
 }
 
 // Event sets one or more points at a time offset from sim start.
@@ -140,6 +152,18 @@ func Parse(b []byte, name string, points map[string]bool) (*Timeline, error) {
 			return nil, fmt.Errorf("%s: noise: %q amplitude must be >= 0", name, id)
 		}
 	}
+	for id, c := range f.Counters {
+		numeric, ok := points[id]
+		if !ok || !numeric {
+			return nil, fmt.Errorf("%s: counters: %q is not a numeric point", name, id)
+		}
+		if c.Step <= 0 || c.Wrap < 0 || math.IsNaN(c.Step) || math.IsNaN(c.Wrap) {
+			return nil, fmt.Errorf("%s: counters: %q needs step > 0 and wrap >= 0", name, id)
+		}
+		if _, noisy := f.Noise[id]; noisy {
+			return nil, fmt.Errorf("%s: counters: %q can't also have noise", name, id)
+		}
+	}
 	for i, e := range f.Events {
 		if len(e.Set) == 0 {
 			return nil, fmt.Errorf("%s: events[%d]: empty set", name, i)
@@ -151,6 +175,18 @@ func Parse(b []byte, name string, points map[string]bool) (*Timeline, error) {
 	evs := append([]Event(nil), f.Events...)
 	sort.SliceStable(evs, func(i, j int) bool { return evs[i].At.Duration < evs[j].At.Duration })
 	return &Timeline{f: f, kinds: points, events: evs}, nil
+}
+
+// ChangeTimes returns 0 and every distinct event time, sorted: the moments
+// the scripted (noise-free) state can change.
+func (t *Timeline) ChangeTimes() []time.Duration {
+	out := []time.Duration{0}
+	for _, e := range t.events {
+		if e.At.Duration != out[len(out)-1] {
+			out = append(out, e.At.Duration)
+		}
+	}
+	return out
 }
 
 // Seed returns the timeline's seed.
@@ -178,6 +214,14 @@ func (t *Timeline) At(d time.Duration) map[string]Value {
 		}
 	}
 	tick := t.TickAt(d)
+	for id, c := range t.f.Counters {
+		v := out[id]
+		v.Num += c.Step * float64(tick)
+		if c.Wrap > 0 {
+			v.Num = math.Mod(v.Num, c.Wrap)
+		}
+		out[id] = v
+	}
 	for id, amp := range t.f.Noise {
 		v := out[id]
 		if amp == 0 || math.IsNaN(v.Num) {

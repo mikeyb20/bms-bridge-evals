@@ -56,6 +56,7 @@ type Sim struct {
 	mu        sync.Mutex
 	stats     Stats
 	overrides map[string]timeline.Value // control overlay, wins over the timeline
+	faults    faultState                // device-layer faults, win over both
 }
 
 // Stats counts what the sim was asked to do.
@@ -64,6 +65,8 @@ type Stats struct {
 	WritesRefused  int64            `json:"writes_refused"`
 	WrongUnit      int64            `json:"wrong_unit"`
 	EncodeFailures int64            `json:"encode_failures"`
+	SilentRefused  int64            `json:"silent_refused"`
+	Faults         Faults           `json:"faults"`
 }
 
 // New builds a sim. Every timeline value at t=0 must encode, so a timeline
@@ -134,6 +137,12 @@ func (s *Sim) refuse(isWrite bool, unit uint8) error {
 		s.mu.Unlock()
 		return modbus.ErrGWTargetFailedToRespond
 	}
+	if s.silent() {
+		s.mu.Lock()
+		s.stats.SilentRefused++
+		s.mu.Unlock()
+		return modbus.ErrGWTargetFailedToRespond
+	}
 	if isWrite {
 		s.mu.Lock()
 		s.stats.WritesRefused++
@@ -158,6 +167,7 @@ func (s *Sim) bits(table string, addr, qty uint16) []bool {
 
 func (s *Sim) regs(table string, addr, qty uint16) []uint16 {
 	vals := s.values(s.clock())
+	order := s.wireOrder()
 	out := make([]uint16, qty)
 	cache := map[string][]uint16{}
 	for i := range out {
@@ -168,7 +178,7 @@ func (s *Sim) regs(table string, addr, qty uint16) []uint16 {
 		r, ok := cache[c.point.ID]
 		if !ok {
 			var err error
-			r, err = codec.Encode(c.point, s.order, vals[c.point.ID].Num)
+			r, err = codec.Encode(c.point, order, vals[c.point.ID].Num)
 			if err != nil {
 				// A value the type can't hold mid-run: serve 0 and count it
 				// so the harness can fail the scenario as a sim bug.
@@ -228,7 +238,7 @@ func (s *Sim) values(d time.Duration) map[string]timeline.Value {
 		vals[id] = v
 	}
 	s.mu.Unlock()
-	return vals
+	return s.faulted(vals, d)
 }
 
 // Override sets point values from now on, on top of the timeline, until
@@ -269,19 +279,6 @@ func (s *Sim) ClearOverrides() {
 	s.mu.Unlock()
 }
 
-// Serve starts the Modbus TCP listener on addr (e.g. ":502").
-func (s *Sim) Serve(addr string) (*modbus.ModbusServer, error) {
-	srv, err := modbus.NewServer(&modbus.ServerConfiguration{
-		URL:        "tcp://" + addr,
-		Timeout:    120 * time.Second,
-		MaxClients: 16,
-	}, s)
-	if err != nil {
-		return nil, err
-	}
-	return srv, srv.Start()
-}
-
 // Snapshot is what GET /timeline returns: the scripted engineering values
 // right now. NaN is sent as the string "NaN" (JSON has no NaN).
 type Snapshot struct {
@@ -313,50 +310,6 @@ func (s *Sim) Map(advertise string) devmap.Map {
 		m.Device.Endpoint.Address = advertise
 	}
 	return m
-}
-
-// Handler serves GET /healthz, /map, /timeline and /stats.
-func (s *Sim) Handler(component, version, advertise string) http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]string{"component": component, "status": "ok", "version": version})
-	})
-	mux.HandleFunc("GET /map", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, s.Map(advertise))
-	})
-	mux.HandleFunc("GET /timeline", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, s.Now())
-	})
-	// Device-layer control (eval-side only; the bridge never calls it).
-	// Body: {"values": {"mode": 2, "fire_recall": 1}}
-	mux.HandleFunc("POST /control/set", func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Values map[string]any `json:"values"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil || len(req.Values) == 0 {
-			http.Error(w, "want {\"values\": {point: value}}", http.StatusBadRequest)
-			return
-		}
-		if err := s.Override(req.Values); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		writeJSON(w, s.Now())
-	})
-	mux.HandleFunc("DELETE /control/set", func(w http.ResponseWriter, _ *http.Request) {
-		s.ClearOverrides()
-		writeJSON(w, s.Now())
-	})
-	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
-		s.mu.Lock()
-		st := Stats{ReadsByFC: map[string]int64{}, WritesRefused: s.stats.WritesRefused, WrongUnit: s.stats.WrongUnit, EncodeFailures: s.stats.EncodeFailures}
-		for k, v := range s.stats.ReadsByFC {
-			st.ReadsByFC[k] = v
-		}
-		s.mu.Unlock()
-		writeJSON(w, st)
-	})
-	return mux
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

@@ -39,7 +39,7 @@ type Config struct {
 	ScenarioDir      string // absolute; mounted at /scenario in the sims
 	PreflightDir     string // absolute; seeded broken site dirs, mounted at /preflight
 	AHUTimeline      string // file name in ScenarioDir, or "" for the built-in
-	ElevatorTimeline string
+	ElevatorTimeline string // file in ScenarioDir; replaces car 1 (elevator-1) timeline
 	HeartbeatTimeout string // e.g. "30s"
 	Secret           string
 	APIToken         string

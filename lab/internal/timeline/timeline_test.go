@@ -82,3 +82,34 @@ func TestRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestCounterCountsPerTickFromScriptedBaseAndWraps(t *testing.T) {
+	x, err := Parse([]byte(`
+seed: 1
+initial: {sat: 65534, freeze_stat: false}
+counters: {sat: {step: 1, wrap: 65536}}
+events:
+  - at: 5s
+    set: {sat: 100}
+`), "t", pts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		at   time.Duration
+		want float64
+	}{{0, 65534}, {1 * time.Second, 65535}, {2 * time.Second, 0}, {5 * time.Second, 105}} {
+		if got := x.At(c.at)["sat"].Num; got != c.want {
+			t.Errorf("t=%s: %v, want %v", c.at, got, c.want)
+		}
+	}
+	for _, bad := range []string{
+		"counters: {freeze_stat: {step: 1}}",
+		"counters: {sat: {step: 0}}",
+		"counters: {sat: {step: 1}}\nnoise: {sat: 1}",
+	} {
+		if _, err := Parse([]byte("seed: 1\ninitial: {sat: 1, freeze_stat: false}\n"+bad), "t", pts); err == nil {
+			t.Errorf("want error for %q", bad)
+		}
+	}
+}

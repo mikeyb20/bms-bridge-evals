@@ -14,9 +14,19 @@ import (
 
 // Map is one device-map document.
 type Map struct {
-	SchemaVersion int     `json:"schema_version" yaml:"schema_version"`
-	Device        Device  `json:"device" yaml:"device"`
-	Points        []Point `json:"points" yaml:"points"`
+	SchemaVersion int         `json:"schema_version" yaml:"schema_version"`
+	Device        Device      `json:"device" yaml:"device"`
+	LinkHealth    *LinkHealth `json:"link_health,omitempty" yaml:"link_health,omitempty"`
+	Points        []Point     `json:"points" yaml:"points"`
+}
+
+// LinkHealth names the point that says whether the gateway can still reach
+// the controller behind it (design/15 S3): a bit (false = link down) or a
+// counter the controller increments (frozen for timeout = link down).
+type LinkHealth struct {
+	Point   string `json:"point" yaml:"point"`
+	Kind    string `json:"kind" yaml:"kind"`
+	Timeout string `json:"timeout,omitempty" yaml:"timeout,omitempty"`
 }
 
 // Device is the device block. Only the fields the sims need are modelled;
@@ -202,11 +212,36 @@ func (m *Map) Check() error {
 			used[c] = p.ID
 		}
 	}
+	if lh := m.LinkHealth; lh != nil {
+		p := m.PointByID(lh.Point)
+		switch {
+		case p == nil:
+			return fmt.Errorf("link_health: unknown point %q", lh.Point)
+		case lh.Kind == "bit" && !p.IsBool():
+			return fmt.Errorf("link_health: kind bit needs a bool point, %q is %s", lh.Point, p.Source.Type)
+		case lh.Kind == "counter" && p.IsBool():
+			return fmt.Errorf("link_health: kind counter needs a register point, %q is bool", lh.Point)
+		case lh.Kind == "counter" && lh.Timeout == "":
+			return fmt.Errorf("link_health: kind counter needs timeout")
+		case lh.Kind != "bit" && lh.Kind != "counter":
+			return fmt.Errorf("link_health: kind %q is not bit|counter", lh.Kind)
+		}
+	}
 	if e := m.Device.Encoding; e != nil {
 		for _, v := range []string{e.ByteOrder, e.WordOrder} {
 			if v != "" && v != "big" && v != "little" {
 				return fmt.Errorf("device.encoding: %q is not big|little", v)
 			}
+		}
+	}
+	return nil
+}
+
+// PointByID returns the point with id, or nil.
+func (m *Map) PointByID(id string) *Point {
+	for i := range m.Points {
+		if m.Points[i].ID == id {
+			return &m.Points[i]
 		}
 	}
 	return nil
