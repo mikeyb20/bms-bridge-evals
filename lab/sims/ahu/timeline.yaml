@@ -1,0 +1,14 @@
+# Default AHU timeline: occupied, running normally, nothing should alarm.
+# Values are engineering units (what the bridge should show), not raw.
+seed: 1
+tick: 1s
+initial:
+  sat: 13.0          # degC
+  sat_sp: 13.0       # degC
+  fan_cmd: true
+  fan_status: true
+  filter_dp: 120.0   # Pa, clean filter
+  freeze_stat: false # false = not tripped
+noise:
+  sat: 0.2           # +/- degC
+  filter_dp: 2.0     # +/- Pa
