@@ -42,7 +42,9 @@ services:
       CMMS_WEBHOOK_SECRET: {{.Secret}}
       CMMS_DB: /data/cmms.db
       CMMS_HEARTBEAT_TIMEOUT: {{.HeartbeatTimeout}}
-    tmpfs: ["/data"]
+    # /data is the image's own VOLUME, pre-owned by nonroot (65532). A plain
+    # tmpfs mount is root-owned, so SQLite could not create its file there.
+    # The anonymous volume is new per project and removed by `down -v`.
     ports: ["127.0.0.1::8080"]
     healthcheck:
       test: ["CMD", "/cmms-mock", "healthcheck"]

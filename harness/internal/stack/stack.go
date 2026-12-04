@@ -104,8 +104,14 @@ func Up(ctx context.Context, c Config, workDir string, timeout time.Duration, se
 	s := &Stack{cfg: c, file: f}
 	args := append([]string{"up", "-d", "--wait", "--wait-timeout", fmt.Sprint(int(timeout.Seconds()))}, services...)
 	if out, err := s.compose(ctx, args...); err != nil {
+		// The job log is often the only evidence a reader has (artifacts may
+		// be unreachable), so put container state and each container's last
+		// log lines into the error itself.
+		ps, _ := s.compose(context.Background(), "ps", "-a", "--format", "{{.Service}}\t{{.State}}\t{{.Status}}")
+		logs, _ := s.compose(context.Background(), "logs", "--no-color", "--tail", "15")
 		s.Down(context.Background(), workDir)
-		return nil, fmt.Errorf("compose up %s: %w\n%s", c.Project(), err, tail(out, 2000))
+		return nil, fmt.Errorf("compose up %s: %w\n%s\n-- containers --\n%s-- last log lines --\n%s",
+			c.Project(), err, tail(out, 1500), ps, tail(logs, 6000))
 	}
 	return s, nil
 }
