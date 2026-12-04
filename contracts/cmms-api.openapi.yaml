@@ -1,10 +1,12 @@
 openapi: 3.1.0
 info:
   title: cmms-mock API
-  version: 0.1.1
+  version: 0.1.2
   license:
     name: MIT
     identifier: MIT
+  description: "Signed requests (alarm-events and heartbeats) carry X-Timestamp and X-Signature = hex HMAC-SHA256 over X-Timestamp + \".\" + raw body. The CMMS accepts X-Timestamp within \xB15 min of its\
+    \ own clock. A request with a valid signature but an out-of-window timestamp gets 401 reason timestamp_out_of_window and makes the CMMS open a clock_skew WO for that bridge (D-39)."
 paths:
   /api/v1/alarm-events:
     post:
@@ -48,8 +50,12 @@ paths:
                 $ref: '#/components/schemas/EventResult'
         '400':
           description: Malformed body
-        '401':
-          description: Bad signature or timestamp older than 5 min
+        '401': &id001
+          description: "Bad signature, or timestamp outside \xB15 min"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthError'
         '422':
           description: Schema-valid but rejected (e.g. unknown site)
         '429':
@@ -211,8 +217,19 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/AlarmKey'
-        '401':
-          description: Bad signature
+        '401': *id001
+      parameters:
+      - name: X-Timestamp
+        in: header
+        required: true
+        schema:
+          type: string
+          format: date-time
+      - name: X-Signature
+        in: header
+        required: true
+        schema:
+          type: string
   /api/v1/events:
     get:
       summary: Event-only log (spec 15, S6)
@@ -383,3 +400,16 @@ components:
         occurred_at:
           type: string
           format: date-time
+    AuthError:
+      type: object
+      required:
+      - reason
+      properties:
+        reason:
+          enum:
+          - bad_signature
+          - timestamp_out_of_window
+        server_time:
+          type: string
+          format: date-time
+          description: Present for timestamp_out_of_window
