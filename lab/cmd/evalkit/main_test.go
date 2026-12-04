@@ -58,3 +58,15 @@ func TestHealthcheckSubcommand(t *testing.T) {
 		t.Error("404 target: want error")
 	}
 }
+
+func TestFaultboxStartModeRejectsBadSpecs(t *testing.T) {
+	for _, args := range [][]string{
+		{"-listen", "127.0.0.1:0", "-route", "127.0.0.1:0=127.0.0.1:1", "-start-mode", "nope"},
+		{"-listen", "127.0.0.1:0", "-route", "127.0.0.1:0=127.0.0.1:1", "-start-mode", ":9=blackhole"},
+		{"-listen", "127.0.0.1:0", "-route", "127.0.0.1:0=127.0.0.1:1", "-start-mode", "127.0.0.1:1=sideways"},
+	} {
+		if err := runFaultbox(args); err == nil {
+			t.Errorf("%v: want error", args)
+		}
+	}
+}

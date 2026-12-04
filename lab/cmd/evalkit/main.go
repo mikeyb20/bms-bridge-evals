@@ -1,9 +1,9 @@
 // Command evalkit is the single entrypoint of the eval lab image.
 //
 //	evalkit ahu-sim      [-listen :8080] [-modbus :502] [-map f]... [-timeline [dev=]f]... [-advertise faultbox:1502]
-//	evalkit faultbox     [-listen :8080] -route :1502=ahu-sim:502 [-route ...]
+//	evalkit faultbox     [-listen :8080] -route :1502=ahu-sim:502 [-route ...] [-start-mode :1502=blackhole]
 //	evalkit elevator-sim [same flags as ahu-sim; two cars, units 1 and 2]
-//	evalkit webhook-tap  [-listen :8080] [-proxy :8090] -upstream http://cmms-mock:8080
+//	evalkit webhook-tap  [-listen :8080] [-proxy :8090] -upstream http://cmms-mock:8080 [-secret s]
 //	evalkit faultctl     (placeholder until M-19)
 //	evalkit probe        -sim http://ahu-sim:8080 -modbus faultbox:1502 [-json]
 //	evalkit healthcheck  [-url http://127.0.0.1:8080/healthz]
@@ -215,6 +215,8 @@ func runFaultbox(args []string) error {
 	listen := fs.String("listen", ":8080", "HTTP address for /healthz and /stats")
 	var routes routeFlags
 	fs.Var(&routes, "route", "listen=upstream, e.g. :1502=ahu-sim:502 (repeatable)")
+	var startModes multiFlag
+	fs.Var(&startModes, "start-mode", "route=mode applied before the first connection, e.g. :1505=blackhole (repeatable). A device that is down before the bridge starts (never-reachable, design/15 S2)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -225,8 +227,19 @@ func runFaultbox(args []string) error {
 	if err != nil {
 		return err
 	}
-	for _, r := range routes {
-		log.Printf("faultbox: %s -> %s (pass-through)", r.Listen, r.Upstream)
+	for _, sm := range startModes {
+		route, mode, ok := strings.Cut(sm, "=")
+		if !ok {
+			box.Close()
+			return fmt.Errorf("faultbox: -start-mode %q: want route=mode", sm)
+		}
+		if err := box.SetMode(route, faultbox.Mode(mode)); err != nil {
+			box.Close()
+			return fmt.Errorf("faultbox: -start-mode %q: %w", sm, err)
+		}
+	}
+	for _, st := range box.Stats() {
+		log.Printf("faultbox: %s -> %s (%s)", st.Route.Listen, st.Route.Upstream, st.Mode)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -341,6 +354,7 @@ func runTap(args []string) error {
 	proxy := fs.String("proxy", ":8090", "proxy address the bridge sends webhooks to")
 	upstream := fs.String("upstream", "http://cmms-mock:8080", "CMMS base URL")
 	keep := fs.Int("keep", 100000, "deliveries kept in memory")
+	secret := fs.String("secret", os.Getenv("TAP_WEBHOOK_SECRET"), "shared webhook secret, for the clock lens to re-sign (default $TAP_WEBHOOK_SECRET)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -349,6 +363,7 @@ func runTap(args []string) error {
 		return fmt.Errorf("webhook-tap: -upstream %q must be an absolute URL", *upstream)
 	}
 	t := tap.New(u, *keep)
+	t.SetSecret([]byte(*secret))
 	ps := &http.Server{Addr: *proxy, Handler: t, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		log.Printf("webhook-tap: proxy %s -> %s", *proxy, u)
