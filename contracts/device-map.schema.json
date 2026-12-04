@@ -101,10 +101,12 @@
           "additionalProperties": false
         },
         "raw_min": {
-          "type": "number"
+          "type": "number",
+          "description": "Linear scaling from raw to engineering units: raw_min maps to range.min, raw_max to range.max. Cannot be combined with scale/offset (D-41)"
         },
         "raw_max": {
-          "type": "number"
+          "type": "number",
+          "description": "See raw_min"
         },
         "states": {
           "type": "object",
@@ -124,8 +126,49 @@
           "items": {
             "type": "string"
           }
+        },
+        "raw_tolerance_pct": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.5,
+          "description": "How far past raw_min/raw_max (as % of raw span) a value may go before quality becomes bad. Default [ASSUMED], in the spirit of NAMUR NE43 for 4-20 mA [VERIFY]"
         }
-      }
+      },
+      "dependentRequired": {
+        "raw_min": [
+          "raw_max",
+          "range"
+        ],
+        "raw_max": [
+          "raw_min",
+          "range"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "raw_min"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "scale"
+                  ]
+                },
+                {
+                  "required": [
+                    "offset"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
     },
     "group": {
       "type": "object",
