@@ -53,8 +53,9 @@ type Sim struct {
 
 	tables map[string]map[uint16]cell // table -> address -> cell
 
-	mu    sync.Mutex
-	stats Stats
+	mu        sync.Mutex
+	stats     Stats
+	overrides map[string]timeline.Value // control overlay, wins over the timeline
 }
 
 // Stats counts what the sim was asked to do.
@@ -70,10 +71,11 @@ type Stats struct {
 func New(m *devmap.Map, tl *timeline.Timeline, clock Clock) (*Sim, error) {
 	s := &Sim{
 		m: m, tl: tl, clock: clock,
-		order:  codec.OrderOf(m.Device.Encoding),
-		unit:   m.Device.Unit(),
-		tables: map[string]map[uint16]cell{},
-		stats:  Stats{ReadsByFC: map[string]int64{}},
+		order:     codec.OrderOf(m.Device.Encoding),
+		unit:      m.Device.Unit(),
+		tables:    map[string]map[uint16]cell{},
+		stats:     Stats{ReadsByFC: map[string]int64{}},
+		overrides: map[string]timeline.Value{},
 	}
 	for _, p := range m.Points {
 		t := s.tables[p.Source.Table]
@@ -142,7 +144,7 @@ func (s *Sim) refuse(isWrite bool, unit uint8) error {
 }
 
 func (s *Sim) bits(table string, addr, qty uint16) []bool {
-	vals := s.tl.At(s.clock())
+	vals := s.values(s.clock())
 	out := make([]bool, qty)
 	for i := range out {
 		c, ok := s.tables[table][addr+uint16(i)]
@@ -155,7 +157,7 @@ func (s *Sim) bits(table string, addr, qty uint16) []bool {
 }
 
 func (s *Sim) regs(table string, addr, qty uint16) []uint16 {
-	vals := s.tl.At(s.clock())
+	vals := s.values(s.clock())
 	out := make([]uint16, qty)
 	cache := map[string][]uint16{}
 	for i := range out {
@@ -218,6 +220,55 @@ func (s *Sim) HandleInputRegisters(req *modbus.InputRegistersRequest) ([]uint16,
 	return s.regs("input", req.Addr, req.Quantity), nil
 }
 
+// values is the timeline at d with the control overlay applied.
+func (s *Sim) values(d time.Duration) map[string]timeline.Value {
+	vals := s.tl.At(d)
+	s.mu.Lock()
+	for id, v := range s.overrides {
+		vals[id] = v
+	}
+	s.mu.Unlock()
+	return vals
+}
+
+// Override sets point values from now on, on top of the timeline, until
+// cleared. This is how a scenario drives the device at a moment it
+// chooses ("fire service starts now") instead of at a timeline offset that
+// races the stack's start-up. All values are checked first; on any error
+// nothing changes.
+func (s *Sim) Override(set map[string]any) error {
+	vals := map[string]timeline.Value{}
+	for id, raw := range set {
+		p := s.point(id)
+		if p.ID == "" {
+			return fmt.Errorf("unknown point %q", id)
+		}
+		v, err := timeline.ToValue(raw, !p.IsBool())
+		if err != nil {
+			return fmt.Errorf("point %q: %w", id, err)
+		}
+		if v.IsNum {
+			if _, err := codec.Encode(p, s.order, v.Num); err != nil {
+				return err
+			}
+		}
+		vals[id] = v
+	}
+	s.mu.Lock()
+	for id, v := range vals {
+		s.overrides[id] = v
+	}
+	s.mu.Unlock()
+	return nil
+}
+
+// ClearOverrides returns every point to its timeline value.
+func (s *Sim) ClearOverrides() {
+	s.mu.Lock()
+	s.overrides = map[string]timeline.Value{}
+	s.mu.Unlock()
+}
+
 // Serve starts the Modbus TCP listener on addr (e.g. ":502").
 func (s *Sim) Serve(addr string) (*modbus.ModbusServer, error) {
 	srv, err := modbus.NewServer(&modbus.ServerConfiguration{
@@ -244,7 +295,7 @@ type Snapshot struct {
 func (s *Sim) Now() Snapshot {
 	d := s.clock()
 	out := Snapshot{ElapsedMS: d.Milliseconds(), Tick: s.tl.TickAt(d), Seed: s.tl.Seed(), Values: map[string]any{}}
-	for id, v := range s.tl.At(d) {
+	for id, v := range s.values(d) {
 		if v.IsNum && math.IsNaN(v.Num) {
 			out.Values[id] = "NaN"
 			continue
@@ -274,6 +325,26 @@ func (s *Sim) Handler(component, version, advertise string) http.Handler {
 		writeJSON(w, s.Map(advertise))
 	})
 	mux.HandleFunc("GET /timeline", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, s.Now())
+	})
+	// Device-layer control (eval-side only; the bridge never calls it).
+	// Body: {"values": {"mode": 2, "fire_recall": 1}}
+	mux.HandleFunc("POST /control/set", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Values map[string]any `json:"values"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil || len(req.Values) == 0 {
+			http.Error(w, "want {\"values\": {point: value}}", http.StatusBadRequest)
+			return
+		}
+		if err := s.Override(req.Values); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, s.Now())
+	})
+	mux.HandleFunc("DELETE /control/set", func(w http.ResponseWriter, _ *http.Request) {
+		s.ClearOverrides()
 		writeJSON(w, s.Now())
 	})
 	mux.HandleFunc("GET /stats", func(w http.ResponseWriter, _ *http.Request) {
