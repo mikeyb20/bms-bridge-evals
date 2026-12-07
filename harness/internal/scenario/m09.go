@@ -23,8 +23,10 @@ func ByName(name string) (Scenario, bool) {
 	return Scenario{}, false
 }
 
-// LinkDrop (AC-25): drop one endpoint's link for 90 s. Target device and
-// drop mode (reset = RST, blackhole = silence) come from the seed.
+// LinkDrop (AC-25): drop one endpoint's link for 90 s. Target endpoint and
+// drop mode (reset = RST, blackhole = silence) come from the seed. The
+// elevator endpoint is a gateway with two cars, so that draw also checks
+// the rollup: one _link WO for the endpoint, none per car (design/15 S2).
 var LinkDrop = Scenario{
 	Name: "link-drop",
 	ACs:  []string{"AC-25", "AC-01", "AC-07"},
@@ -32,7 +34,7 @@ var LinkDrop = Scenario{
 		const outage = 90 * time.Second
 		t := Targets[e.Rand.Intn(len(Targets))]
 		mode := []string{"reset", "blackhole"}[e.Rand.Intn(2)]
-		e.Log("link-drop: %s via faultbox %s, mode %s, %s", t.Device, t.Route, mode, outage)
+		e.Log("link-drop: endpoint %s %v via faultbox %s, mode %s, %s", t.Endpoint, t.Devices, t.Route, mode, outage)
 
 		boot, err := Baseline(ctx, e)
 		if err != nil {
@@ -49,7 +51,7 @@ var LinkDrop = Scenario{
 			}
 		}()
 
-		linkPoint := t.Device + "/_link"
+		linkPoint := t.Endpoint + "/_link"
 		onlyLinkWO := func(ctx context.Context) (bool, string) {
 			wos, err := api.OpenWorkOrders(ctx, e.CMMS, Site)
 			if err != nil {
@@ -64,7 +66,7 @@ var LinkDrop = Scenario{
 			"AC-25: exactly 1 open WO ("+Site+", "+linkPoint+", comm_loss)", onlyLinkWO); err != nil {
 			return err
 		}
-		if err := wait.Within(ctx, e.Timing.CommLossBudget(), e.Timing.Interval, "AC-25: /status shows "+t.Device+" down", linkIs(e, t.Device, "down")); err != nil {
+		if err := wait.Within(ctx, e.Timing.CommLossBudget(), e.Timing.Interval, "AC-25: /status shows "+strings.Join(t.Devices, ", ")+" down", linkIs(e, t.Devices, "down")); err != nil {
 			return err
 		}
 		// For the rest of the outage: still exactly that 1 WO (no point or
@@ -78,7 +80,7 @@ var LinkDrop = Scenario{
 			return fmt.Errorf("revert: %w", err)
 		}
 		reverted = true
-		if err := wait.Within(ctx, 30*time.Second, e.Timing.Interval, "AC-25: /status shows "+t.Device+" up within 30 s of revert", linkIs(e, t.Device, "up")); err != nil {
+		if err := wait.Within(ctx, 30*time.Second, e.Timing.Interval, "AC-25: /status shows "+strings.Join(t.Devices, ", ")+" up within 30 s of revert", linkIs(e, t.Devices, "up")); err != nil {
 			return err
 		}
 		// No new WOs after recovery; the bridge never restarted.
@@ -100,17 +102,24 @@ var LinkDrop = Scenario{
 	},
 }
 
-func linkIs(e *Env, device, want string) wait.Cond {
+// linkIs holds when every one of devices shows link want in /status.
+func linkIs(e *Env, devices []string, want string) wait.Cond {
 	return func(ctx context.Context) (bool, string) {
 		var st api.Status
 		if err := e.Bridge.GetJSON(ctx, "/status", &st); err != nil {
 			return false, err.Error()
 		}
-		d, ok := st.Device(Site + "/" + device)
-		if !ok {
-			return false, device + " missing from /status"
+		ok := true
+		var obs []string
+		for _, id := range devices {
+			d, found := st.Device(Site + "/" + id)
+			if !found {
+				return false, id + " missing from /status"
+			}
+			ok = ok && d.Link == want
+			obs = append(obs, id+": link "+d.Link+", quality "+d.Quality)
 		}
-		return d.Link == want, "link " + d.Link + ", quality " + d.Quality
+		return ok, strings.Join(obs, "; ")
 	}
 }
 
@@ -124,7 +133,7 @@ var EventOnly = Scenario{
 		}
 		sim := e.Sims["elevator-sim"]
 		// Recall to the main landing: Phase I, car parked at G, doors open.
-		if err := sim.PostJSON(ctx, "/control/set", map[string]any{"values": map[string]any{
+		if err := sim.PostJSON(ctx, "/control/set?device=elevator-1", map[string]any{"values": map[string]any{
 			"mode": 2, "fire_recall": 1, "car_position": 1, "direction": 0, "running": false, "in_door_zone": true, "door_state": 2,
 		}}, nil); err != nil {
 			return fmt.Errorf("drive fire service: %w", err)
@@ -220,8 +229,8 @@ var Preflight = Scenario{
 			return Fail("AC-40", "validate on the eval site files exited %d:\n%s", code, out)
 		}
 		for _, t := range Targets {
-			if !strings.Contains(out, t.Device) {
-				return Fail("AC-40", "validate output has no read plan for endpoint %s:\n%s", t.Device, out)
+			if !strings.Contains(out, t.Endpoint) {
+				return Fail("AC-40", "validate output has no read plan for endpoint %s:\n%s", t.Endpoint, out)
 			}
 		}
 		for _, dir := range []string{"bad-address", "unknown-rule-point", "shared-address"} {

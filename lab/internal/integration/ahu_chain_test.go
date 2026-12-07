@@ -70,8 +70,12 @@ func startMap(t *testing.T, mapSrc []byte, tlSrc string) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	g, err := sim.NewGateway(s)
+	if err != nil {
+		t.Fatal(err)
+	}
 	simAddr := freePort(t)
-	mbs, err := s.Serve(simAddr)
+	mbs, err := g.Serve(simAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +85,7 @@ func startMap(t *testing.T, mapSrc []byte, tlSrc string) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(box.Close)
-	hs := httptest.NewServer(s.Handler("ahu-sim", "test", box.Addr(0)))
+	hs := httptest.NewServer(g.Handler("ahu-sim", "test", box.Addr(0)))
 	t.Cleanup(hs.Close)
 	return &rig{elapsed: &el, sim: s, http: hs, box: box, mbAddr: box.Addr(0)}
 }

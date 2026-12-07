@@ -1,0 +1,78 @@
+# Eval site file for site-001/elevator-2 (gateway tier, unit 2 behind the
+# elevator-gw group gateway). Points must match lab/sims/elevator/map-2.yaml
+# exactly (AC-07). Compressed timers.
+schema_version: 2
+device:
+  id: elevator-2
+  site: site-001
+  asset_id: ELEV-02
+  location: "Car 2, main bank"
+  family: elevator
+  access_tier: gateway
+  driver: modbus-tcp
+  endpoint: {id: elevator-gw, address: "faultbox:1503", max_conns: 1, min_request_gap: 20ms, timeout: 1s}
+  unit_id: 2
+  poll: {interval: 1s, max_gap: 8}
+  encoding: {byte_order: big, word_order: little}
+  timezone: America/Toronto
+link_health: {point: ctrl_heartbeat, kind: counter, timeout: 5s}   # compressed from 30s
+points:
+  - id: car_position
+    name: Car Position
+    source: {table: input, address: 0, type: uint16}
+    states: {"0": B, "1": G, "2": "2", "3": "3", "4": "4", "5": "5"}
+  - id: direction
+    name: Travel Direction
+    source: {table: input, address: 1, type: uint16}
+    states: {"0": idle, "1": up, "2": down}
+  - id: door_state
+    name: Door State
+    source: {table: input, address: 2, type: uint16}
+    states: {"0": closed, "1": opening, "2": open, "3": closing}
+  - id: mode
+    name: Operating Mode
+    source: {table: input, address: 3, type: uint16}
+    states: {"0": normal, "1": independent, "2": fire_phase_1, "3": fire_phase_2, "4": inspection, "5": out_of_service, "6": emergency_power}
+  - id: fire_recall
+    name: Fire Recall Landing
+    source: {table: input, address: 4, type: uint16}
+    states: {"0": none, "1": main, "2": alternate}
+  - id: fault_code
+    name: Controller Fault Code
+    source: {table: input, address: 5, type: uint16}
+  - id: run_hours
+    name: Run Hours
+    source: {table: input, address: 10, type: uint32}
+    units: h
+  - id: starts
+    name: Starts
+    source: {table: input, address: 12, type: uint32}
+  - id: door_cycles
+    name: Door Cycles
+    source: {table: input, address: 14, type: uint32}
+  - id: door_reopens
+    name: Door Reopens
+    source: {table: input, address: 16, type: uint32}
+  - id: running
+    name: Car Running
+    source: {table: discrete, address: 0, type: bool}
+  - id: in_door_zone
+    name: In Door Zone
+    source: {table: discrete, address: 1, type: bool}
+  - id: fire_hat_flashing
+    name: Fire Hat Flashing
+    source: {table: discrete, address: 2, type: bool}
+  - id: alarm_button
+    name: In-car Alarm / Emergency Phone
+    source: {table: discrete, address: 3, type: bool}
+  - id: ctrl_heartbeat
+    name: Controller Heartbeat
+    source: {table: input, address: 20, type: uint16}
+alarms:
+  - id: fire_service_phase_1
+    kind: state
+    point: mode
+    expect: fire_phase_1
+    on_delay: 1s
+    priority: low
+    work_order: false   # event only (D-07, AC-24)

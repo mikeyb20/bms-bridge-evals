@@ -1,0 +1,15 @@
+# lint-map: ahu-1
+# want: fan-proven-with-command-off
+# Seeded impossible timeline: the fan command drops and the fan stays
+# proven for the rest of the run (no hand/auto flag in the map to explain it).
+seed: 1
+initial:
+  sat: 13.0
+  sat_sp: 13.0
+  fan_cmd: true
+  fan_status: true
+  filter_dp: 120.0
+  freeze_stat: false
+events:
+  - at: 10s
+    set: {fan_cmd: false}

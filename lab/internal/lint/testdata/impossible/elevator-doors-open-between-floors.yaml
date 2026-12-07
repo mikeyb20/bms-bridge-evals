@@ -1,0 +1,26 @@
+# lint-map: elevator-1
+# want: doors-open-outside-door-zone
+# Seeded impossible timeline: the car stops between floors (out of the door
+# zone) and the doors open anyway.
+seed: 1
+initial:
+  car_position: 2
+  direction: 1
+  door_state: 0
+  mode: 0
+  fire_recall: 0
+  fault_code: 0
+  run_hours: 18234
+  starts: 412007
+  door_cycles: 845113
+  door_reopens: 20311
+  running: true
+  in_door_zone: false
+  fire_hat_flashing: false
+  alarm_button: false
+  gw_ctrl_comm_ok: true
+events:
+  - at: 5s
+    set: {running: false, direction: 0}
+  - at: 8s
+    set: {door_state: 2}

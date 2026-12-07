@@ -18,6 +18,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"reflect"
 	"sort"
 	"time"
@@ -51,12 +52,38 @@ type Report struct {
 	OK       bool     `json:"ok"`
 }
 
-// Run probes simURL (e.g. http://ahu-sim:8080) through modbusAddr (e.g.
-// faultbox:1502).
+// Run probes the only device of simURL (e.g. http://ahu-sim:8080) through
+// modbusAddr (e.g. faultbox:1502).
 func Run(simURL, modbusAddr string, timeout time.Duration) (*Report, error) {
+	return RunDevice(simURL, "", modbusAddr, timeout)
+}
+
+// RunAll probes every device the sim serves (each unit behind a gateway).
+func RunAll(simURL, modbusAddr string, timeout time.Duration) ([]*Report, error) {
+	var maps []devmap.Map
+	if err := getJSON(&http.Client{Timeout: timeout}, simURL+"/maps", &maps); err != nil {
+		return nil, err
+	}
+	var out []*Report
+	for _, m := range maps {
+		r, err := RunDevice(simURL, m.Device.ID, modbusAddr, timeout)
+		if err != nil {
+			return out, fmt.Errorf("%s: %w", m.Device.ID, err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// RunDevice probes one device ("" = the sim's only device).
+func RunDevice(simURL, device, modbusAddr string, timeout time.Duration) (*Report, error) {
 	hc := &http.Client{Timeout: timeout}
+	q := ""
+	if device != "" {
+		q = "?device=" + url.QueryEscape(device)
+	}
 	var m devmap.Map
-	if err := getJSON(hc, simURL+"/map", &m); err != nil {
+	if err := getJSON(hc, simURL+"/map"+q, &m); err != nil {
 		return nil, err
 	}
 	if err := m.Check(); err != nil {
@@ -79,7 +106,7 @@ func Run(simURL, modbusAddr string, timeout time.Duration) (*Report, error) {
 	for attempt := 1; attempt <= 5; attempt++ {
 		rep.Attempts = attempt
 		var before, after sim.Snapshot
-		if err := getJSON(hc, simURL+"/timeline", &before); err != nil {
+		if err := getJSON(hc, simURL+"/timeline"+q, &before); err != nil {
 			return nil, err
 		}
 		raws := map[string]any{}
@@ -90,7 +117,7 @@ func Run(simURL, modbusAddr string, timeout time.Duration) (*Report, error) {
 			}
 			raws[p.ID] = r
 		}
-		if err := getJSON(hc, simURL+"/timeline", &after); err != nil {
+		if err := getJSON(hc, simURL+"/timeline"+q, &after); err != nil {
 			return nil, err
 		}
 		if !reflect.DeepEqual(before.Values, after.Values) {

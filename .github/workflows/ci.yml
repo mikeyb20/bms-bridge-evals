@@ -83,8 +83,8 @@ jobs:
           docker run -d --name ahu-sim --network lab -p 18081:8080 evalkit:ci ahu-sim -advertise faultbox:1502
           docker run -d --name elevator-sim --network lab -p 18084:8080 evalkit:ci elevator-sim -advertise faultbox:1503
           docker run -d --name faultbox --network lab -p 18082:8080 evalkit:ci faultbox -route :1502=ahu-sim:502 -route :1503=elevator-sim:502
-          docker run -d --name faultctl --network lab evalkit:ci faultctl
-          # faultctl placeholder stands in for the CMMS as tap upstream until the bridge compose exists
+          docker run -d --name faultctl --network lab -p 18085:8080 evalkit:ci faultctl
+          # faultctl's /healthz stands in for the CMMS as tap upstream here (no bridge compose in this job)
           docker run -d --name webhook-tap --network lab -p 18083:8080 -p 18090:8090 evalkit:ci webhook-tap -upstream http://faultctl:8080
           for c in ahu-sim faultbox elevator-sim webhook-tap faultctl; do
             for i in $(seq 1 20); do docker exec "$c" /evalkit healthcheck && break; sleep 0.5; done
@@ -93,7 +93,7 @@ jobs:
           done
       - name: Every AHU core point reads its scripted value through faultbox
         run: docker run --rm --network lab evalkit:ci probe -sim http://ahu-sim:8080 -modbus faultbox:1502
-      - name: Every elevator gateway point reads its scripted value through faultbox (CDAB counters)
+      - name: Every point of both elevator cars (units 1, 2 behind one gateway) reads its scripted value through faultbox (CDAB counters)
         run: docker run --rm --network lab evalkit:ci probe -sim http://elevator-sim:8080 -modbus faultbox:1503
       - name: webhook-tap forwards and records a delivery
         run: |
@@ -103,25 +103,66 @@ jobs:
           python3 -c "import json; d=json.load(open('deliveries.json')); assert len(d)==1 and d[0]['upstream_status']==200 and d[0]['path']=='/healthz', d; print('tap ok')"
       - name: Served /map validates against contracts/device-map.schema.json
         run: |
-          curl -fsS localhost:18081/map > served-map.json
-          curl -fsS localhost:18084/map > served-elevator-map.json
+          curl -fsS localhost:18081/maps > served-ahu-maps.json
+          curl -fsS localhost:18084/maps > served-elevator-maps.json
           python3 - <<'PY'
           import json
           from jsonschema import Draft202012Validator
           schema = json.load(open("contracts/device-map.schema.json"))
-          for f, addr in [("served-map.json", "faultbox:1502"), ("served-elevator-map.json", "faultbox:1503")]:
-              doc = json.load(open(f))
-              errs = list(Draft202012Validator(schema).iter_errors(doc))
-              for e in errs:
-                  print("FAIL", f, "/".join(map(str, e.path)), e.message)
-              assert not errs, f + " violates the contract"
-              assert doc["device"]["endpoint"]["address"] == addr
-              print(f, "ok:", len(doc["points"]), "points")
+          for f, addr, n in [("served-ahu-maps.json", "faultbox:1502", 1), ("served-elevator-maps.json", "faultbox:1503", 2)]:
+              docs = json.load(open(f))
+              assert len(docs) == n, f"{f}: want {n} devices, got {len(docs)}"
+              for doc in docs:
+                  errs = list(Draft202012Validator(schema).iter_errors(doc))
+                  for e in errs:
+                      print("FAIL", f, doc["device"]["id"], "/".join(map(str, e.path)), e.message)
+                  assert not errs, f + " violates the contract"
+                  assert doc["device"]["endpoint"]["address"] == addr
+                  print(f, doc["device"]["id"], "ok:", len(doc["points"]), "points")
           PY
       - name: faultbox saw reads only
         run: |
           curl -fsS localhost:18082/stats | tee stats.json
           python3 -c "import json; rs=json.load(open('stats.json'))['routes']; assert len(rs)==2 and all(r['write_frames']==0 and sum(r['frames_by_fc'].values())>=6 for r in rs), rs; print('ok')"
+      - name: faultctl injects and reverts each v1 fault (M-19)
+        run: |
+          set -euo pipefail
+          probe() { docker run --rm --network lab evalkit:ci probe -sim "$1" -modbus "$2" >/dev/null 2>&1; }
+          inject() { curl -fsS -X POST localhost:18085/faults -H 'Content-Type: application/json' -d "$1" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'; }
+          revert() { test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "localhost:18085/faults/$1")" = 204; }
+          sim() { curl -fsS "localhost:$1/stats" | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin)['$2']['faults'], sort_keys=True))"; }
+
+          id=$(inject '{"fault":"link_drop","target":{"site":"site-001","device":"ahu-1"},"params":{"mode":"reset"}}')
+          if probe http://ahu-sim:8080 faultbox:1502; then echo "ahu-1 answered during link_drop"; exit 1; fi
+          revert "$id"; probe http://ahu-sim:8080 faultbox:1502; echo "link_drop ok"
+
+          id=$(inject '{"fault":"byte_order_swap","target":{"site":"site-001","device":"elevator-1"}}')
+          if probe http://elevator-sim:8080 faultbox:1503; then echo "elevator-1 decoded fine during byte_order_swap"; exit 1; fi
+          revert "$id"; probe http://elevator-sim:8080 faultbox:1503; echo "byte_order_swap ok"
+
+          id=$(inject '{"fault":"downstream_link_lost","target":{"site":"site-001","device":"elevator-2"}}')
+          test "$(sim 18084 elevator-2)" = '{"downstream": "counter_frozen"}'
+          revert "$id"; test "$(sim 18084 elevator-2)" = '{}'; echo "downstream_link_lost ok"
+
+          id=$(inject '{"fault":"alarm_storm","target":{"site":"site-001","device":"ahu-1","point":"freeze_stat"},"params":{"period":"0.5s","replay":5}}')
+          sim 18081 ahu-1 | grep -q '"chatter"'
+          curl -fsS localhost:18083/stats | python3 -c "import json,sys; r=json.load(sys.stdin)['rules']; assert len(r)==1 and r[0]['action']=='replay', r"
+          revert "$id"; test "$(sim 18081 ahu-1)" = '{}'
+          curl -fsS localhost:18083/stats | python3 -c "import json,sys; assert json.load(sys.stdin)['rules']==[]"
+          echo "alarm_storm ok"
+          test "$(curl -fsS localhost:18085/faults)" = "[]"
+      - name: scenario-lint passes built-ins and rejects the seeded impossible timelines (M-19)
+        run: |
+          set -euo pipefail
+          docker run --rm evalkit:ci lint
+          for f in lab/internal/lint/testdata/impossible/*.yaml; do
+            dev=$(sed -n 's/^# lint-map: //p' "$f"); want=$(sed -n 's/^# want: //p' "$f")
+            if out=$(docker run --rm -v "$PWD/$f:/t.yaml:ro" evalkit:ci lint -timeline "$dev=/t.yaml" 2>&1); then
+              echo "$f passed lint"; exit 1
+            fi
+            grep -q "$want" <<<"$out" || { echo "$f: want $want, got: $out"; exit 1; }
+            echo "rejected $f ($want)"
+          done
       - if: always()
         run: for c in ahu-sim faultbox elevator-sim webhook-tap faultctl; do echo "== $c"; docker logs "$c" || true; done
 

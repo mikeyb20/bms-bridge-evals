@@ -1,0 +1,23 @@
+# Default timeline for car 2 (same as car 1 apart from link_health): in normal service, parked at G, doors closed.
+# Nothing should alarm or raise an event. Enums are numbers; labels are in
+# map.yaml states (door_state 0 = closed, mode 0 = normal, ...).
+seed: 2
+tick: 1s
+initial:
+  car_position: 3       # floor 3
+  direction: 0          # idle
+  door_state: 0         # closed
+  mode: 0               # normal
+  fire_recall: 0        # none
+  fault_code: 0
+  run_hours: 18234
+  starts: 412007
+  door_cycles: 845113
+  door_reopens: 20311
+  running: false
+  in_door_zone: true
+  fire_hat_flashing: false
+  alarm_button: false
+  ctrl_heartbeat: 0
+counters:
+  ctrl_heartbeat: {step: 1, wrap: 65536}
